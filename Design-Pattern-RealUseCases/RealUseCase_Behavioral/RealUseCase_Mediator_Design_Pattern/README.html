@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Mediator Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="mediator-design-pattern-behavioral">Mediator Design Pattern (Behavioral)</h1>
+<p>A central dispatcher routes incoming operations to the correct handler so that callers and handlers never reference each other directly.</p>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>The Mediator pattern introduces a single coordinator object that encapsulates <em>how</em> a set of objects interact, so that those objects do not need to hold direct references to one another. Instead of every sender knowing every receiver, each sender hands its message to the mediator and the mediator decides which receiver should act on it. This reduces a web of N×M direct couplings to N+M spoke-to-hub couplings, making the individual objects easier to develop, test, and replace independently.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>In real microservice and platform engineering, an incoming event or command rarely carries enough context for a single service to decide by itself which subsystem should process it. A platform receives heterogeneous <code>Operation</code> objects — "create a CONTEXT", "update an ENTITY", "delete a COHORT" — each requiring a completely different code path. Hard-coding a <code>switch</code> or <code>if-else</code> chain in the receiver means every new artifact type forces changes to that central switch block. The <code>OperationDispatcher</code> modelled here mirrors what production dispatch layers (Spring's <code>HandlerMapping</code>, Kafka Streams branch processors, AWS Step Functions choice states, or custom command buses) actually do: they build a lookup table at startup from self-describing handlers and route at runtime with zero conditionals in the dispatch method itself. The production <code>datalake-operation-consumer</code> service in the Mobius platform uses an identical <code>OperationDispatcher</code> structure.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<ol>
+<li><strong>Concrete mediator</strong> — owns a registry of handlers and exposes a single <code>dispatch</code> entry point. Callers interact only with this object.</li>
+<li><strong>Colleague interface</strong> — declares what information a handler must advertise about itself (which artifact type and which operation it handles) and which method the mediator will call on it.</li>
+<li><strong>Concrete colleagues</strong> — implement the colleague interface, each covering exactly one <code>(artifactType, operation)</code> pair.</li>
+<li><strong>Message / request object</strong> — carries the data that flows through the mediator to the chosen colleague.</li>
+<li><strong>Client</strong> — constructs the mediator once (injecting the colleagues into it) and then only ever calls <code>dispatch</code>.</li>
+</ol>
+<p>The key invariant: <strong>the client knows nothing about concrete handlers after wiring; the concrete handlers know nothing about the dispatcher or about each other</strong>.</p>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code> «interface»
+ OperationHandler
+ +-------------------------+
+ | artifactType(): String  |
+ | operation()  : String   |
+ | handle(op)   : void     |
+ +-------------------------+
+           ^
+           |  implements
+  +--------+------------------+
+  |                           |
+ContextCreateHandler     EntityUpdateHandler
+(CONTEXT / CREATE)       (ENTITY / UPDATE)
+
+          +----------------------------------+
+          |       OperationDispatcher        |  &lt;-- Mediator
+          |  - handlers: Map&lt;String,Handler&gt; |
+          |  + dispatch(Operation): void     |
+          +----------------+-----------------+
+                           |  uses
+                  +--------+--------+
+                  |    Operation    |  &lt;-- Message / Value Object
+                  |  artifactType  |
+                  |  operation     |
+                  +-----------------+
+
+MediatorDesignPattern (main / Client)
+  --&gt; creates OperationDispatcher with both handlers
+  --&gt; calls dispatcher.dispatch(...)  x3
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>Operation</code></strong> — immutable value object carrying the two fields that describe what needs to be done (<code>artifactType</code> + <code>operation</code>). It is the "message" passed through the mediator.</li>
+<li><strong><code>OperationHandler</code></strong> — the <em>colleague interface</em>. Every concrete handler implements this contract, advertising which <code>(artifactType, operation)</code> combination it owns and providing a <code>handle</code> method the mediator invokes.</li>
+<li><strong><code>OperationDispatcher</code></strong> — the <em>concrete mediator</em>. Builds a <code>String -&gt; OperationHandler</code> map at construction time from the self-describing handlers; at dispatch time looks up the correct handler in O(1) and delegates.</li>
+<li><strong><code>ContextCreateHandler</code></strong> — concrete colleague for <code>CONTEXT / CREATE</code> operations.</li>
+<li><strong><code>EntityUpdateHandler</code></strong> — concrete colleague for <code>ENTITY / UPDATE</code> operations.</li>
+<li><strong><code>MediatorDesignPattern</code></strong> — the <em>client</em> / entry point. Assembles the mediator with its colleagues and fires three dispatch calls to demonstrate routing, including one that has no registered handler.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<hr />
+<h3 id="operationjava"><code>Operation.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.mediator;
+
+public class Operation {
+
+    private final String artifactType;
+    private final String operation;
+
+    public Operation(String artifactType, String operation) {
+        this.artifactType = artifactType;
+        this.operation = operation;
+    }
+
+    public String getArtifactType() {
+        return artifactType;
+    }
+
+    public String getOperation() {
+        return operation;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.mediator;</code> — declares that this class belongs to the <code>com.realusecase.patterns.mediator</code> package, grouping all mediator-related types together and separating them from concrete implementations in the <code>concret</code> sub-package.</li>
+<li><em>(blank line)</em> — visual whitespace; no executable effect.</li>
+<li><code>public class Operation {</code> — opens the public class <code>Operation</code>. It is <code>public</code> so that code in any package (including the <code>concret</code> sub-package and the top-level main class) can create and pass <code>Operation</code> instances. The opening brace begins the class body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>private final String artifactType;</code> — declares a private, immutable field holding the <em>type</em> of the artifact the operation targets (e.g., <code>"CONTEXT"</code>, <code>"ENTITY"</code>). <code>private</code> enforces encapsulation — nothing outside this class reads the raw field directly. <code>final</code> enforces that once set in the constructor the value never changes, making <code>Operation</code> a safe, immutable value object that can be passed freely without defensive copies.</li>
+<li><code>private final String operation;</code> — declares a private, immutable field holding the <em>action</em> to be performed (e.g., <code>"CREATE"</code>, <code>"UPDATE"</code>, <code>"DELETE"</code>). Same reasoning as above — <code>final</code> + <code>private</code> guarantees immutability; the dispatcher can safely read this value at any point without synchronization concerns.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>public Operation(String artifactType, String operation) {</code> — opens the only constructor. It is <code>public</code> so clients in any package can instantiate <code>Operation</code>. The two parameters mirror the two fields, making instantiation self-documenting at the call site (<code>new Operation("CONTEXT", "CREATE")</code>). The opening brace begins the constructor body.</li>
+<li><code>this.artifactType = artifactType;</code> — assigns the constructor parameter <code>artifactType</code> to the instance field <code>this.artifactType</code>. The <code>this.</code> prefix is required because the parameter name shadows the field name; without it the assignment would be a no-op. This is the only place the <code>final</code> field is ever written.</li>
+<li><code>this.operation = operation;</code> — same pattern: assigns the constructor parameter <code>operation</code> to the field <code>this.operation</code>. After this line the object's state is completely and permanently set.</li>
+<li><code>}</code> — closes the constructor body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>public String getArtifactType() {</code> — opens the getter for <code>artifactType</code>. It is <code>public</code> so the dispatcher and any other caller can read the artifact type when building the routing key. The opening brace begins the method body.</li>
+<li><code>return artifactType;</code> — returns the value of the <code>artifactType</code> field to the caller. This is the only way outside code reads this field, enforcing the encapsulation provided by <code>private</code>.</li>
+<li><code>}</code> — closes the <code>getArtifactType</code> method body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>public String getOperation() {</code> — opens the getter for <code>operation</code>. <code>public</code> read access without exposing the field directly. The opening brace begins the method body.</li>
+<li><code>return operation;</code> — returns the value of the <code>operation</code> field to the caller.</li>
+<li><code>}</code> — closes the <code>getOperation</code> method body.</li>
+<li><code>}</code> — closes the <code>Operation</code> class body.</li>
+</ul>
+<hr />
+<h3 id="operationhandlerjava"><code>OperationHandler.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.mediator;
+
+public interface OperationHandler {
+
+    String artifactType();
+
+    String operation();
+
+    void handle(Operation operation);
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.mediator;</code> — places this interface in the same base package as <code>Operation</code> and <code>OperationDispatcher</code>, signalling that these three types form the mediator's public API that callers depend upon.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>public interface OperationHandler {</code> — declares <code>OperationHandler</code> as a public interface — the <em>colleague contract</em> in GoF terminology. Using an interface rather than an abstract class keeps implementation inheritance unconstrained; any class (Spring bean, plain POJO, mock) can implement it without consuming its one superclass slot. The opening brace begins the interface body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>String artifactType();</code> — declares an abstract method that returns the artifact type this handler owns. Every implementing class must override this to advertise <em>what kind of artifact</em> it processes (e.g., <code>"CONTEXT"</code>). This self-description method is what allows the dispatcher to build a lookup table from handlers at construction time rather than hard-coding routing logic inside the dispatcher itself.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>String operation();</code> — declares an abstract method that returns the operation name this handler owns (e.g., <code>"CREATE"</code>). Together with <code>artifactType()</code>, these two methods form the <em>routing key</em>. Separating them into two methods rather than one combined string keeps each responsibility atomic and makes it possible to query them independently.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>void handle(Operation operation);</code> — declares the method the mediator calls once it has selected the right handler. The parameter is the original <code>Operation</code> message object. <code>void</code> is used because handlers perform side effects rather than returning a result to the dispatcher. The absence of a body (terminated by <code>;</code>) marks this as an abstract interface method declaration.</li>
+<li><code>}</code> — closes the interface body.</li>
+</ul>
+<hr />
+<h3 id="operationdispatcherjava"><code>OperationDispatcher.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.mediator;
+
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+public class OperationDispatcher {
+
+    private final Map&lt;String, OperationHandler&gt; handlers;
+
+    public OperationDispatcher(List&lt;? extends OperationHandler&gt; handlerList) {
+        this.handlers = handlerList.stream().collect(Collectors
+                .toMap(handler -&gt; key(handler.artifactType(), handler.operation()), Function.identity(), (a, b) -&gt; b));
+    }
+
+    private static String key(String artifactType, String operation) {
+        return artifactType + &quot;#&quot; + operation;
+    }
+
+    public void dispatch(Operation operation) {
+        OperationHandler handler = handlers.get(key(operation.getArtifactType(), operation.getOperation()));
+        if (handler == null) {
+            System.out.println(&quot;no handler for &quot; + key(operation.getArtifactType(), operation.getOperation()));
+            return;
+        }
+        handler.handle(operation);
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.mediator;</code> — places <code>OperationDispatcher</code> in the mediator package alongside <code>Operation</code> and <code>OperationHandler</code>, making inter-type references within this package free of import statements.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>import java.util.List;</code> — brings <code>java.util.List</code> into scope so the constructor parameter type <code>List&lt;? extends OperationHandler&gt;</code> can be written without a fully qualified name.</li>
+<li><code>import java.util.Map;</code> — brings <code>java.util.Map</code> into scope for the <code>handlers</code> field declaration. The map is the central data structure of the mediator — it is how routing is performed in O(1) time without branching.</li>
+<li><code>import java.util.function.Function;</code> — brings <code>java.util.function.Function</code> into scope for <code>Function.identity()</code>, which is used as the value-mapper inside the stream collector. <code>Function.identity()</code> returns the element itself unchanged.</li>
+<li><code>import java.util.stream.Collectors;</code> — brings <code>java.util.stream.Collectors</code> into scope for <code>Collectors.toMap(...)</code>, which transforms the list of handlers into the routing map in a single terminal stream operation.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>public class OperationDispatcher {</code> — opens the public class <code>OperationDispatcher</code>, the <em>concrete mediator</em>. <code>public</code> so the client (and any dependency-injection container) can instantiate it. The opening brace begins the class body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>private final Map&lt;String, OperationHandler&gt; handlers;</code> — declares the routing table as a <code>final</code> field. <code>private</code> prevents any external code from modifying or reading the map. <code>final</code> guarantees the map reference is set exactly once in the constructor and never replaced, making the dispatcher thread-safe for concurrent reads after construction. The value type is <code>OperationHandler</code> (the interface, not a concrete class) — the mediator knows only the abstraction.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>public OperationDispatcher(List&lt;? extends OperationHandler&gt; handlerList) {</code> — opens the constructor. The bounded wildcard <code>&lt;? extends OperationHandler&gt;</code> accepts any list whose elements implement <code>OperationHandler</code>, including typed sublists produced by Spring. The opening brace begins the constructor body.</li>
+<li><code>this.handlers = handlerList.stream().collect(Collectors</code> — begins the stream pipeline that builds the routing map. <code>handlerList.stream()</code> converts the list into a sequential stream. <code>.collect(Collectors</code> starts the terminal collection step; the statement continues on the next line for readability.</li>
+<li><code>.toMap(handler -&gt; key(handler.artifactType(), handler.operation()), Function.identity(), (a, b) -&gt; b));</code> — completes the <code>.collect(...)</code> call. <code>Collectors.toMap</code> takes three arguments:</li>
+<li><em>Key mapper</em> <code>handler -&gt; key(handler.artifactType(), handler.operation())</code> — for each handler, computes its routing key string (e.g., <code>"CONTEXT#CREATE"</code>) by calling the private <code>key</code> helper. This is why the interface requires <code>artifactType()</code> and <code>operation()</code> — the dispatcher calls them here to self-populate the map without external configuration.</li>
+<li><em>Value mapper</em> <code>Function.identity()</code> — the value stored for each key is the handler object itself.</li>
+<li><em>Merge function</em> <code>(a, b) -&gt; b</code> — if two handlers claim the same key, the last one wins, preventing <code>IllegalStateException</code> on duplicate keys.</li>
+<li>The final <code>));</code> closes <code>toMap(...)</code> and <code>collect(...)</code>.</li>
+<li><code>}</code> — closes the constructor body. After this brace, <code>this.handlers</code> is fully populated and sealed by <code>final</code>.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>private static String key(String artifactType, String operation) {</code> — opens a private helper method that constructs the composite routing key. <code>private</code> because key construction is an implementation detail. <code>static</code> because it requires no instance state — it is a pure function, safe to call from the constructor while <code>this</code> is only partially initialised. The opening brace begins the method body.</li>
+<li><code>return artifactType + "#" + operation;</code> — returns the concatenated key using <code>"#"</code> as a delimiter. <code>"#"</code> does not appear in typical artifact-type or operation identifiers, preventing key collisions. This single line centralises the key format so constructor and dispatch always produce identical strings.</li>
+<li><code>}</code> — closes the <code>key</code> method body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>public void dispatch(Operation operation) {</code> — opens the public routing method — the <em>single entry point</em> the client calls for every operation. <code>public</code> so any caller can invoke it. <code>void</code> because dispatching is a side-effectful action. The opening brace begins the method body.</li>
+<li><code>OperationHandler handler = handlers.get(key(operation.getArtifactType(), operation.getOperation()));</code> — builds the routing key from the incoming <code>Operation</code>'s two fields using the same <code>key</code> helper used at registration time, then performs an O(1) map lookup. The result is either the registered handler or <code>null</code>. The variable is typed to the interface — the dispatcher never knows which concrete class it is about to call.</li>
+<li><code>if (handler == null) {</code> — opens the null-guard block. If no handler is registered for this key the dispatcher must not silently drop the operation or throw a <code>NullPointerException</code>. The opening brace begins the null-branch body.</li>
+<li><code>System.out.println("no handler for " + key(operation.getArtifactType(), operation.getOperation()));</code> — prints a diagnostic message. <code>key(...)</code> is called again so the message contains the exact key that was looked up, making it unambiguous for debugging. In production this would be a structured log at WARN/ERROR level or a dead-letter event.</li>
+<li><code>return;</code> — exits the method early after printing the warning. This guard-clause idiom keeps the happy path un-nested and also prevents the <code>handler.handle(operation)</code> call from executing on a <code>null</code> reference.</li>
+<li><code>}</code> — closes the null-guard <code>if</code> block.</li>
+<li><code>handler.handle(operation);</code> — delegates the operation to the chosen handler by calling the <code>handle</code> method declared in the <code>OperationHandler</code> interface. The dispatcher does not know which concrete class this is — it only knows the interface contract. This single line is the core of the Mediator pattern: the mediator orchestrates without being coupled to specific behaviours.</li>
+<li><code>}</code> — closes the <code>dispatch</code> method body.</li>
+<li><code>}</code> — closes the <code>OperationDispatcher</code> class body.</li>
+</ul>
+<hr />
+<h3 id="contextcreatehandlerjava"><code>ContextCreateHandler.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.mediator.concret;
+
+import com.realusecase.patterns.mediator.Operation;
+import com.realusecase.patterns.mediator.OperationHandler;
+
+public class ContextCreateHandler implements OperationHandler {
+
+    @Override
+    public String artifactType() {
+        return &quot;CONTEXT&quot;;
+    }
+
+    @Override
+    public String operation() {
+        return &quot;CREATE&quot;;
+    }
+
+    @Override
+    public void handle(Operation operation) {
+        System.out.println(&quot;creating context&quot;);
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.mediator.concret;</code> — places this class in the <code>concret</code> sub-package (shortening of "concrete"), separating the concrete colleagues from the mediator API. New handlers are added only to <code>concret</code> without touching anything in <code>mediator</code>.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>import com.realusecase.patterns.mediator.Operation;</code> — brings <code>Operation</code> into scope. The handler receives an <code>Operation</code> instance in its <code>handle</code> method, so this import is required to reference the type in the method signature.</li>
+<li><code>import com.realusecase.patterns.mediator.OperationHandler;</code> — brings the <code>OperationHandler</code> interface into scope so this class can declare <code>implements OperationHandler</code>.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>public class ContextCreateHandler implements OperationHandler {</code> — declares the concrete handler for <code>CONTEXT/CREATE</code>. <code>public</code> makes it accessible to the client. <code>implements OperationHandler</code> is the compile-time contract that forces all three interface methods to be provided and allows the dispatcher to hold a reference typed to the interface. The opening brace begins the class body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>@Override</code> — instructs the compiler to verify that the following method actually overrides a method from <code>OperationHandler</code>. If the method name is mistyped the code will not compile, preventing silent routing failures.</li>
+<li><code>public String artifactType() {</code> — opens the implementation of <code>OperationHandler.artifactType()</code>. <code>public</code> matches the visibility required by the interface. The opening brace begins the method body.</li>
+<li><code>return "CONTEXT";</code> — returns the literal string <code>"CONTEXT"</code>. This is the exact token the dispatcher uses as the first part of the routing key. It must match exactly (case-sensitively) what callers put in their <code>Operation</code> objects.</li>
+<li><code>}</code> — closes the <code>artifactType</code> method body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>@Override</code> — compile-time verification that the following method overrides <code>OperationHandler.operation()</code>.</li>
+<li><code>public String operation() {</code> — opens the implementation of <code>OperationHandler.operation()</code>. Opens the method body.</li>
+<li><code>return "CREATE";</code> — returns the literal string <code>"CREATE"</code>. Combined with <code>"CONTEXT"</code> this forms the composite key <code>"CONTEXT#CREATE"</code> under which the dispatcher registers this handler.</li>
+<li><code>}</code> — closes the <code>operation</code> method body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>@Override</code> — compile-time verification that the following method overrides <code>OperationHandler.handle(Operation)</code>.</li>
+<li><code>public void handle(Operation operation) {</code> — opens the business-logic method. <code>public</code> matches the interface. <code>void</code> because the handler performs a side effect. The <code>Operation operation</code> parameter is available if fields are needed; here it is unused because the demo only illustrates routing. The opening brace begins the method body.</li>
+<li><code>System.out.println("creating context");</code> — prints <code>"creating context"</code> to standard output, representing the real business work this handler would perform (service call, database write, event publication, etc.).</li>
+<li><code>}</code> — closes the <code>handle</code> method body.</li>
+<li><code>}</code> — closes the <code>ContextCreateHandler</code> class body.</li>
+</ul>
+<hr />
+<h3 id="entityupdatehandlerjava"><code>EntityUpdateHandler.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.mediator.concret;
+
+import com.realusecase.patterns.mediator.Operation;
+import com.realusecase.patterns.mediator.OperationHandler;
+
+public class EntityUpdateHandler implements OperationHandler {
+
+    @Override
+    public String artifactType() {
+        return &quot;ENTITY&quot;;
+    }
+
+    @Override
+    public String operation() {
+        return &quot;UPDATE&quot;;
+    }
+
+    @Override
+    public void handle(Operation operation) {
+        System.out.println(&quot;updating entity&quot;);
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.mediator.concret;</code> — same sub-package as <code>ContextCreateHandler</code>. Placing all concrete handlers in one sub-package makes it trivial to scan all registered handlers and to add new ones without modifying any existing file.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>import com.realusecase.patterns.mediator.Operation;</code> — brings <code>Operation</code> into scope for the <code>handle</code> method parameter type.</li>
+<li><code>import com.realusecase.patterns.mediator.OperationHandler;</code> — brings the colleague interface into scope so this class can declare <code>implements OperationHandler</code>.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>public class EntityUpdateHandler implements OperationHandler {</code> — declares the concrete handler for <code>ENTITY/UPDATE</code>. Structurally identical to <code>ContextCreateHandler</code> — same interface, different routing key tokens, different side effect. The opening brace begins the class body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>@Override</code> — compile-time check that the following method overrides <code>OperationHandler.artifactType()</code>.</li>
+<li><code>public String artifactType() {</code> — opens the <code>artifactType</code> implementation. Opens the method body.</li>
+<li><code>return "ENTITY";</code> — returns <code>"ENTITY"</code>, the artifact type this handler claims. The dispatcher uses this to build the key <code>"ENTITY#UPDATE"</code>.</li>
+<li><code>}</code> — closes the <code>artifactType</code> method body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>@Override</code> — compile-time check for <code>OperationHandler.operation()</code>.</li>
+<li><code>public String operation() {</code> — opens the <code>operation</code> implementation. Opens the method body.</li>
+<li><code>return "UPDATE";</code> — returns <code>"UPDATE"</code>, the action this handler claims. With <code>"ENTITY"</code> this forms the composite key <code>"ENTITY#UPDATE"</code>.</li>
+<li><code>}</code> — closes the <code>operation</code> method body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>@Override</code> — compile-time check for <code>OperationHandler.handle(Operation)</code>.</li>
+<li><code>public void handle(Operation operation) {</code> — opens the business-logic method. The <code>Operation</code> parameter is available if fields are needed; unused here. Opens the method body.</li>
+<li><code>System.out.println("updating entity");</code> — prints <code>"updating entity"</code> to standard output. In production this would perform the entity-update logic.</li>
+<li><code>}</code> — closes the <code>handle</code> method body.</li>
+<li><code>}</code> — closes the <code>EntityUpdateHandler</code> class body.</li>
+</ul>
+<hr />
+<h3 id="mediatordesignpatternjava"><code>MediatorDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import java.util.Arrays;
+import com.realusecase.patterns.mediator.Operation;
+import com.realusecase.patterns.mediator.OperationDispatcher;
+import com.realusecase.patterns.mediator.concret.ContextCreateHandler;
+import com.realusecase.patterns.mediator.concret.EntityUpdateHandler;
+
+public class MediatorDesignPattern {
+
+    public static void main(String[] args) {
+        OperationDispatcher dispatcher = new OperationDispatcher(
+                Arrays.asList(new ContextCreateHandler(), new EntityUpdateHandler()));
+        dispatcher.dispatch(new Operation(&quot;CONTEXT&quot;, &quot;CREATE&quot;));
+        dispatcher.dispatch(new Operation(&quot;ENTITY&quot;, &quot;UPDATE&quot;));
+        dispatcher.dispatch(new Operation(&quot;COHORT&quot;, &quot;DELETE&quot;));
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — places the entry-point class in the root <code>com.realusecase.patterns</code> package, one level above the <code>mediator</code> package. This reflects the role of the class: it is the <em>client</em> that assembles and exercises the pattern, not a part of the pattern's own API.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>import java.util.Arrays;</code> — brings <code>java.util.Arrays</code> into scope so <code>Arrays.asList(...)</code> can be used without a fully qualified name. <code>Arrays.asList</code> is the idiomatic single-expression way to create a fixed-size <code>List</code> from varargs without Guava or other libraries.</li>
+<li><code>import com.realusecase.patterns.mediator.Operation;</code> — brings <code>Operation</code> into scope so the client can write <code>new Operation(...)</code> without qualification.</li>
+<li><code>import com.realusecase.patterns.mediator.OperationDispatcher;</code> — brings the mediator into scope so the client can instantiate it.</li>
+<li><code>import com.realusecase.patterns.mediator.concret.ContextCreateHandler;</code> — brings the <code>CONTEXT/CREATE</code> concrete handler into scope. This is the <em>only</em> place a concrete handler is referenced by name — every subsequent interaction goes through the <code>OperationDispatcher</code>, which sees only <code>OperationHandler</code>.</li>
+<li><code>import com.realusecase.patterns.mediator.concret.EntityUpdateHandler;</code> — brings the <code>ENTITY/UPDATE</code> concrete handler into scope for the same reason.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>public class MediatorDesignPattern {</code> — declares the demo/driver class. <code>public</code> is required for the JVM launcher to locate the <code>main</code> method. The opening brace begins the class body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>public static void main(String[] args) {</code> — the JVM entry point. <code>public</code> so the JVM can call it without an instance. <code>static</code> because no object needs to exist before the program starts. <code>void</code> because <code>main</code> does not return a value to the JVM. <code>String[] args</code> receives command-line arguments (unused here). The opening brace begins the method body.</li>
+<li><code>OperationDispatcher dispatcher = new OperationDispatcher(</code> — creates the mediator. The variable is typed to <code>OperationDispatcher</code>. The constructor call continues on the next line for readability.</li>
+<li><code>Arrays.asList(new ContextCreateHandler(), new EntityUpdateHandler()));</code> — completes the constructor call. <code>Arrays.asList(...)</code> creates a two-element list satisfying the <code>List&lt;? extends OperationHandler&gt;</code> parameter. <code>new ContextCreateHandler()</code> and <code>new EntityUpdateHandler()</code> are the two concrete colleagues. The <code>));</code> closes <code>Arrays.asList(...)</code> and <code>new OperationDispatcher(...)</code>. After this line, <code>dispatcher</code> never names a concrete handler again — all further calls go through the mediator interface.</li>
+<li><code>dispatcher.dispatch(new Operation("CONTEXT", "CREATE"));</code> — fires the first dispatch. The dispatcher looks up key <code>"CONTEXT#CREATE"</code>, finds <code>ContextCreateHandler</code>, and calls <code>handle</code>, which prints <code>"creating context"</code>.</li>
+<li><code>dispatcher.dispatch(new Operation("ENTITY", "UPDATE"));</code> — fires the second dispatch. The key is <code>"ENTITY#UPDATE"</code>, mapping to <code>EntityUpdateHandler</code>, whose <code>handle</code> prints <code>"updating entity"</code>.</li>
+<li><code>dispatcher.dispatch(new Operation("COHORT", "DELETE"));</code> — fires the third dispatch using a combination for which no handler was registered. The dispatcher looks up <code>"COHORT#DELETE"</code>, gets <code>null</code>, and prints <code>"no handler for COHORT#DELETE"</code>. This demonstrates graceful degradation for unknown operations.</li>
+<li><code>}</code> — closes the <code>main</code> method body.</li>
+<li><code>}</code> — closes the <code>MediatorDesignPattern</code> class body.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<h3 id="why-the-mediator-pattern">Why the Mediator pattern</h3>
+<p>Without a dispatcher, the code sending an <code>Operation</code> must contain routing logic like:</p>
+<pre><code class="language-java">if (&quot;CONTEXT&quot;.equals(op.getArtifactType()) &amp;&amp; &quot;CREATE&quot;.equals(op.getOperation())) {
+    new ContextCreateHandler().handle(op);
+} else if (&quot;ENTITY&quot;.equals(op.getArtifactType()) &amp;&amp; &quot;UPDATE&quot;.equals(op.getOperation())) {
+    new EntityUpdateHandler().handle(op);
+}
+</code></pre>
+<p>Every new <code>(artifactType, operation)</code> pair forces a change to that block — two-file edits with coupling risk. With the Mediator pattern, adding a new handler is purely additive: create the class, implement the interface, add it to the dispatcher's list. Nothing else changes. This is the Open/Closed Principle in direct action.</p>
+<h3 id="why-handlers-self-describe-via-artifacttype-and-operation">Why handlers self-describe via <code>artifactType()</code> and <code>operation()</code></h3>
+<p>Self-description keeps the handler and its routing metadata co-located in the same file. When a handler moves, is renamed, or is deleted, the routing entry automatically moves or disappears with it — no orphan config entries, no stale map keys pointing to nonexistent classes.</p>
+<h3 id="why-list-extends-operationhandler-rather-than-listoperationhandler">Why <code>List&lt;? extends OperationHandler&gt;</code> rather than <code>List&lt;OperationHandler&gt;</code></h3>
+<p>A typed sublist (<code>List&lt;ContextCreateHandler&gt;</code>) is not assignable to <code>List&lt;OperationHandler&gt;</code> in Java's invariant generic type system. The wildcard makes the constructor accept any such subtype list, which is common when Spring produces typed bean collections.</p>
+<h3 id="why-the-merge-function-a-b-b">Why the merge function <code>(a, b) -&gt; b</code></h3>
+<p><code>Collectors.toMap</code> with only two arguments throws <code>IllegalStateException</code> on duplicate keys. Providing <code>(a, b) -&gt; b</code> gives last-writer-wins semantics consistent with how Spring <code>@Primary</code> and later-registered beans override earlier ones.</p>
+<h3 id="why-a-flat-composite-string-key">Why a flat composite String key</h3>
+<p>A single flat map with a composite key has better performance (one lookup vs two), simpler code, and produces a loggable string. The <code>"no handler for COHORT#DELETE"</code> message is self-explanatory precisely because the key appears verbatim.</p>
+<h3 id="trade-offs">Trade-offs</h3>
+<table>
+<thead>
+<tr>
+<th>Aspect</th>
+<th>Benefit</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Routing table built at startup</td>
+<td>O(1) dispatch at runtime, no branches</td>
+<td>Handlers added after construction are invisible</td>
+</tr>
+<tr>
+<td>Handlers self-describe</td>
+<td>Co-located routing metadata, no external config</td>
+<td>A typo in the string literal silently routes nowhere</td>
+</tr>
+<tr>
+<td><code>private final Map</code></td>
+<td>Thread-safe after construction (read-only)</td>
+<td>Cannot add handlers dynamically at runtime</td>
+</tr>
+<tr>
+<td>Merge function <code>(a, b) -&gt; b</code></td>
+<td>No crash on duplicate registrations</td>
+<td>Silently shadows earlier handler for same key</td>
+</tr>
+<tr>
+<td><code>String</code> key</td>
+<td>Simple, loggable, debuggable</td>
+<td>Case-sensitive; mismatched casing causes silent miss</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when main() runs)</h2>
+<ol>
+<li><code>main</code> begins.</li>
+<li><code>new ContextCreateHandler()</code> is created — a stateless object with no fields.</li>
+<li><code>new EntityUpdateHandler()</code> is created — a stateless object with no fields.</li>
+<li><code>Arrays.asList(...)</code> wraps them in a two-element list.</li>
+<li><code>new OperationDispatcher(list)</code> is called. The constructor streams the list:</li>
+<li>Element 0 (<code>ContextCreateHandler</code>): key = <code>"CONTEXT#CREATE"</code> → maps to the handler.</li>
+<li>Element 1 (<code>EntityUpdateHandler</code>): key = <code>"ENTITY#UPDATE"</code> → maps to the handler.</li>
+<li>Final map: <code>{ "CONTEXT#CREATE" -&gt; ContextCreateHandler, "ENTITY#UPDATE" -&gt; EntityUpdateHandler }</code>.</li>
+<li><code>this.handlers</code> assigned and sealed.</li>
+<li><code>dispatcher.dispatch(new Operation("CONTEXT", "CREATE"))</code>:</li>
+<li>key = <code>"CONTEXT#CREATE"</code> → <code>handlers.get(...)</code> returns <code>ContextCreateHandler</code>.</li>
+<li><code>handler != null</code> → skip null branch.</li>
+<li><code>handler.handle(operation)</code> → <strong>Console: <code>creating context</code></strong></li>
+<li><code>dispatcher.dispatch(new Operation("ENTITY", "UPDATE"))</code>:</li>
+<li>key = <code>"ENTITY#UPDATE"</code> → <code>handlers.get(...)</code> returns <code>EntityUpdateHandler</code>.</li>
+<li><code>handler != null</code> → skip null branch.</li>
+<li><code>handler.handle(operation)</code> → <strong>Console: <code>updating entity</code></strong></li>
+<li><code>dispatcher.dispatch(new Operation("COHORT", "DELETE"))</code>:</li>
+<li>key = <code>"COHORT#DELETE"</code> → <code>handlers.get(...)</code> returns <code>null</code>.</li>
+<li><code>handler == null</code> → enter null branch.</li>
+<li><strong>Console: <code>no handler for COHORT#DELETE</code></strong></li>
+<li><code>return</code> exits dispatch.</li>
+<li><code>main</code> returns. JVM exits with code 0.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>creating context
+updating entity
+no handler for COHORT#DELETE
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># From the module root: RealUseCase_Mediator_Design_Pattern/
+
+# With local Maven repository (offline):
+mvn -o clean package
+java -cp target/classes com.realusecase.patterns.MediatorDesignPattern
+
+# Without offline flag (downloads dependencies if needed):
+mvn clean package
+java -cp target/classes com.realusecase.patterns.MediatorDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ol>
+<li><strong>Command bus in CQRS</strong> — each <code>Command</code> carries a type identifier; the command bus dispatches it to the one <code>CommandHandler</code> registered for that type. Structurally identical to this project.</li>
+<li><strong>Kafka Streams / event routing</strong> — an incoming <code>CloudEvent</code> has <code>type</code> and <code>source</code> fields; a dispatcher routes it to the correct <code>EventProcessor</code> without <code>instanceof</code> chains.</li>
+<li><strong>Spring MVC <code>DispatcherServlet</code></strong> — the servlet is the mediator; <code>@RequestMapping</code>-annotated controller methods are self-describing handlers. <code>(HTTP method, URL path)</code> is the composite routing key.</li>
+<li><strong>AWS Step Functions choice state</strong> — the state machine evaluates a condition on an input JSON payload and routes to one of several next states without the caller knowing the state names.</li>
+<li><strong>Plugin/extension systems</strong> — an IDE loads extension JARs at startup; each extension registers itself with the platform's extension registry by declaring which file types it handles. The core platform never imports extension classes.</li>
+<li><strong>Workflow engines (Flowable, Camunda)</strong> — a task-service mediator receives <code>(processDefinitionKey, taskDefinitionKey)</code> and routes to the correct <code>JavaDelegate</code> without the engine knowing the delegate class names at compile time.</li>
+<li><strong>Multi-tenant SaaS override routing</strong> — a tenant-aware dispatcher receives <code>(tenantId, featureCode)</code> and routes to a default handler or a tenant-specific override, without the calling service knowing which implementation it will get.</li>
+</ol>
+</body>
+</html>

@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Chain Of Responsibility Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="chain-of-responsibility-design-pattern-behavioral">Chain of Responsibility Design Pattern (Behavioral)</h1>
+<p>A behavioral pattern that passes a request along a chain of handlers, each of which either processes the request and/or forwards it to the next handler in the chain.</p>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>Traditional conditional logic (<code>if/else</code> or <code>switch</code>) forces the sender of a request to know which processor can handle it, creating tight coupling. The Chain of Responsibility pattern decouples the sender from the receivers by giving multiple objects a chance to handle the request. Each handler holds a reference to the next handler; when it has finished its work it simply calls the next link, allowing handlers to be composed at runtime without the sender knowing who ultimately responds.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>This project models an <strong>infrastructure substrate pipeline</strong> — the kind used in Infrastructure-as-Code tools (Terraform, Pulumi, Ansible) where a deployment request must pass through ordered stages: <strong>Plan</strong> (calculate what changes are needed), <strong>Execute</strong> (trigger the deployment), and <strong>Provision</strong> (configure the newly created resources). The same <code>SubstrateStageContext</code> object travels the whole chain, each stage stamping its result into it. Critically, <code>PlanStage</code> inspects the <code>mode</code> field and short-circuits the chain when <code>mode = "plan_only"</code>, exactly the way <code>terraform plan</code> stops before applying. No stage needs to know about any other stage; adding a new stage (e.g., a <code>ValidateStage</code> before <code>PlanStage</code>) requires zero changes to existing handlers.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>The roles/players involved:</p>
+<table>
+<thead>
+<tr>
+<th>Role</th>
+<th>GoF name</th>
+<th>This project</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Handler interface</td>
+<td><code>Handler</code></td>
+<td><code>ISubstrateStage</code></td>
+</tr>
+<tr>
+<td>Concrete handlers</td>
+<td><code>ConcreteHandler</code></td>
+<td><code>PlanStage</code>, <code>ExecuteStage</code>, <code>ProvisionStage</code></td>
+</tr>
+<tr>
+<td>Request / context</td>
+<td>request object</td>
+<td><code>SubstrateStageContext</code></td>
+</tr>
+<tr>
+<td>Client</td>
+<td>Client</td>
+<td><code>ChainOfResponsibilityDesignPattern</code> (main)</td>
+</tr>
+</tbody>
+</table>
+<p>The <strong>client</strong> builds the chain by calling <code>setNext()</code> on each handler. It then calls <code>handle()</code> on the <strong>first handler only</strong>. Each concrete handler does its work, then decides whether to forward to its <code>next</code> handler. The chain terminates either when a handler returns without calling <code>next</code>, or when <code>next</code> is <code>null</code>.</p>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code>  &lt;&lt;interface&gt;&gt;
+  ISubstrateStage
+  +handle(context: SubstrateStageContext): void
+  +setNext(next: ISubstrateStage): void
+        ^
+        | implements
+        |
+  +-----------+-----------+-----------+
+  |           |           |           |
+PlanStage  ExecuteStage  ProvisionStage
+-next        -next        -next
++handle()   +handle()    +handle()
++setNext()  +setNext()   +setNext()
+
+  PlanStage ----uses----&gt; SubstrateStageContext
+  ExecuteStage --uses---&gt; SubstrateStageContext
+  ProvisionStage -uses--&gt; SubstrateStageContext
+
+  SubstrateStageContext
+  -mode: String  (immutable)
+  -plan: String
+  -executed: String
+  -provisioned: String
+  +getMode(): String
+  +setPlan(String)
+  +setExecuted(String)
+  +setProvisioned(String)
+  +toString(): String
+
+  ChainOfResponsibilityDesignPattern   (client / main)
+   - creates PlanStage, ExecuteStage, ProvisionStage
+   - wires chain: plan -&gt; execute -&gt; provision
+   - creates SubstrateStageContext instances and fires plan.handle()
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>ISubstrateStage</code></strong> — The handler interface. Defines the two contracts every stage must honour: <code>handle()</code> to do the stage's work, and <code>setNext()</code> to wire the chain.</li>
+<li><strong><code>SubstrateStageContext</code></strong> — The request / shared-state object that travels the entire chain. Carries the immutable <code>mode</code> (which can cause early termination) and mutable result fields (<code>plan</code>, <code>executed</code>, <code>provisioned</code>) that each stage writes into.</li>
+<li><strong><code>PlanStage</code></strong> — First concrete handler. Sets the <code>plan</code> result, then inspects <code>mode</code>; if <code>"plan_only"</code>, it short-circuits and never calls <code>next</code>.</li>
+<li><strong><code>ExecuteStage</code></strong> — Second concrete handler. Sets the <code>executed</code> result and always forwards to <code>next</code> if one exists.</li>
+<li><strong><code>ProvisionStage</code></strong> — Third concrete handler. Sets the <code>provisioned</code> result and always forwards to <code>next</code> if one exists (none is wired in this demo, so it terminates the chain).</li>
+<li><strong><code>ChainOfResponsibilityDesignPattern</code></strong> — The client / entry point. Constructs all handlers, wires the chain, and fires two different <code>SubstrateStageContext</code> runs to demonstrate full-chain and short-circuit behaviour.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="isubstratestagejava"><code>ISubstrateStage.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.chain;
+
+public interface ISubstrateStage {
+
+    void handle(SubstrateStageContext context);
+
+    void setNext(ISubstrateStage next);
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.chain;</code> — Declares that this compilation unit belongs to the <code>com.realusecase.patterns.chain</code> package, grouping all chain-related classes together under one namespace and preventing class-name collisions.</li>
+<li><em>(blank line)</em> — Visual separation between the package declaration and the type declaration.</li>
+<li><code>public interface ISubstrateStage {</code> — Declares a <code>public</code> Java interface named <code>ISubstrateStage</code>. Using an interface (rather than an abstract class) means that any class can implement it regardless of its existing inheritance hierarchy. The <code>I</code> prefix is a common Java/C# convention signalling "this is an interface". The opening brace starts the interface body.</li>
+<li><em>(blank line)</em> — Visual separation between the opening brace and the first method declaration.</li>
+<li><code>void handle(SubstrateStageContext context);</code> — Declares the <strong>processing contract</strong>: every handler in the chain must accept a <code>SubstrateStageContext</code> and produce no return value. The pattern stores results in the context object itself rather than returning them, so the same context can accumulate results from multiple handlers as it travels the chain.</li>
+<li><em>(blank line)</em> — Visual separation between the two method declarations.</li>
+<li><code>void setNext(ISubstrateStage next);</code> — Declares the <strong>wiring contract</strong>: every handler must be capable of accepting a reference to its successor. By accepting <code>ISubstrateStage</code> (the interface type) rather than a concrete class, any handler can be linked to any other handler, keeping handlers interchangeable and independently extensible.</li>
+<li><code>}</code> — Closes the interface body.</li>
+</ul>
+<hr />
+<h3 id="substratestagecontextjava"><code>SubstrateStageContext.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.chain;
+
+public class SubstrateStageContext {
+
+    private final String mode;
+    private String plan;
+    private String executed;
+    private String provisioned;
+
+    public SubstrateStageContext(String mode) {
+        this.mode = mode;
+    }
+
+    public String getMode() {
+        return mode;
+    }
+
+    public void setPlan(String plan) {
+        this.plan = plan;
+    }
+
+    public void setExecuted(String executed) {
+        this.executed = executed;
+    }
+
+    public void setProvisioned(String provisioned) {
+        this.provisioned = provisioned;
+    }
+
+    @Override
+    public String toString() {
+        return &quot;plan=&quot; + plan + &quot;, executed=&quot; + executed + &quot;, provisioned=&quot; + provisioned;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.chain;</code> — Places this class in the same package as the handlers, giving them package-level visibility to each other while keeping them isolated from unrelated code.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>public class SubstrateStageContext {</code> — Declares a <code>public</code> concrete class. "Context" in this pattern carries the request data and any accumulated state. It is passed by reference through every handler, so mutations made by one handler are visible to all subsequent handlers. The opening brace starts the class body.</li>
+<li><em>(blank line)</em> — Visual separation before field declarations.</li>
+<li><code>private final String mode;</code> — Declares <code>mode</code> as <code>private</code> (encapsulated) and <code>final</code> (immutable after construction). <code>mode</code> drives routing decisions inside <code>PlanStage</code>; making it immutable guarantees that no handler can tamper with the intended run type mid-chain.</li>
+<li><code>private String plan;</code> — Mutable field that <code>PlanStage</code> will write <code>"planned"</code> into. Starts as <code>null</code>; <code>null</code> in <code>toString()</code> will render as the literal string <code>"null"</code>.</li>
+<li><code>private String executed;</code> — Mutable field that <code>ExecuteStage</code> will write <code>"executed"</code> into. Same <code>null</code>-default semantics.</li>
+<li><code>private String provisioned;</code> — Mutable field that <code>ProvisionStage</code> will write <code>"provisioned"</code> into. Same <code>null</code>-default semantics.</li>
+<li><em>(blank line)</em> — Visual separation before the constructor.</li>
+<li><code>public SubstrateStageContext(String mode) {</code> — Constructor that the client calls to create a new context. Accepts <code>mode</code> (the run type, e.g. <code>"apply"</code> or <code>"plan_only"</code>). The opening brace starts the constructor body.</li>
+<li><code>this.mode = mode;</code> — Assigns the parameter to the <code>final</code> field. <code>this.</code> disambiguates the field from the parameter, which share the same name. This is the only place <code>mode</code> can ever be set, enforcing immutability.</li>
+<li><code>}</code> — Closes the constructor body.</li>
+<li><em>(blank line)</em> — Visual separation before the getter.</li>
+<li><code>public String getMode() {</code> — Declares a public read-only accessor for <code>mode</code>. Handlers call this to make routing decisions without being able to change the value. The opening brace starts the method body.</li>
+<li><code>return mode;</code> — Returns the stored mode string to the caller.</li>
+<li><code>}</code> — Closes <code>getMode()</code>.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>public void setPlan(String plan) {</code> — Setter that <code>PlanStage</code> calls to record its outcome. Keeping it a dedicated setter (rather than a generic <code>put(key, value)</code> map) makes the field names explicit and type-safe. Opening brace starts the method body.</li>
+<li><code>this.plan = plan;</code> — Assigns the given value to the <code>plan</code> field. <code>this.</code> is needed because the parameter and field share the name.</li>
+<li><code>}</code> — Closes <code>setPlan()</code>.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>public void setExecuted(String executed) {</code> — Setter that <code>ExecuteStage</code> calls to record its outcome.</li>
+<li><code>this.executed = executed;</code> — Assigns the parameter to the <code>executed</code> field.</li>
+<li><code>}</code> — Closes <code>setExecuted()</code>.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>public void setProvisioned(String provisioned) {</code> — Setter that <code>ProvisionStage</code> calls to record its outcome.</li>
+<li><code>this.provisioned = provisioned;</code> — Assigns the parameter to the <code>provisioned</code> field.</li>
+<li><code>}</code> — Closes <code>setProvisioned()</code>.</li>
+<li><em>(blank line)</em> — Visual separation before <code>toString</code>.</li>
+<li><code>@Override</code> — Annotation instructing the compiler to verify that this method genuinely overrides a method from a supertype (here <code>Object.toString()</code>). Catches typo mistakes at compile time.</li>
+<li><code>public String toString() {</code> — Overrides <code>Object.toString()</code> so that when the context is concatenated into a <code>String</code> (e.g. inside <code>System.out.println</code>), it produces a human-readable summary of all three result fields. Opening brace starts the method body.</li>
+<li><code>return "plan=" + plan + ", executed=" + executed + ", provisioned=" + provisioned;</code> — Builds and returns a formatted string showing the current value of all three result fields. Fields that have not been set yet will render as the literal text <code>null</code>, which makes it easy to see which stages ran and which were short-circuited.</li>
+<li><code>}</code> — Closes <code>toString()</code>.</li>
+<li><code>}</code> — Closes the class body.</li>
+</ul>
+<hr />
+<h3 id="planstagejava"><code>PlanStage.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.chain;
+
+public class PlanStage implements ISubstrateStage {
+
+    private ISubstrateStage next;
+
+    @Override
+    public void setNext(ISubstrateStage next) {
+        this.next = next;
+    }
+
+    @Override
+    public void handle(SubstrateStageContext context) {
+        context.setPlan(&quot;planned&quot;);
+        if (&quot;plan_only&quot;.equalsIgnoreCase(context.getMode())) {
+            System.out.println(&quot;plan_only mode, stopping chain after plan&quot;);
+            return;
+        }
+        if (next != null) {
+            next.handle(context);
+        }
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.chain;</code> — Places <code>PlanStage</code> in the chain sub-package alongside the interface and other handlers.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>public class PlanStage implements ISubstrateStage {</code> — Declares <code>PlanStage</code> as a concrete handler that fulfils the <code>ISubstrateStage</code> contract. The <code>implements</code> keyword binds the class to the handler interface; the compiler will enforce that both <code>handle()</code> and <code>setNext()</code> are present. Opening brace starts the class body.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>private ISubstrateStage next;</code> — Declares the reference to the successor handler. It is typed as the interface (not a concrete class) so that any handler can follow <code>PlanStage</code> in the chain. It starts as <code>null</code>, meaning no successor by default.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>@Override</code> — Signals that the following method implements the <code>setNext</code> contract declared in <code>ISubstrateStage</code>.</li>
+<li><code>public void setNext(ISubstrateStage next) {</code> — The wiring method. The client calls this to attach the next handler in the chain. Opening brace starts the method body.</li>
+<li><code>this.next = next;</code> — Stores the given handler reference in the field. <code>this.</code> disambiguates the field from the parameter.</li>
+<li><code>}</code> — Closes <code>setNext()</code>.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>@Override</code> — Signals that the following method implements the <code>handle</code> contract.</li>
+<li><code>public void handle(SubstrateStageContext context) {</code> — The processing method. Receives the shared context object by reference. Opening brace starts the method body.</li>
+<li><code>context.setPlan("planned");</code> — Writes the stage's result into the context. This is <code>PlanStage</code>'s <strong>unconditional work</strong>: it always records <code>"planned"</code> regardless of mode, because the plan step always runs (even in <code>plan_only</code> mode).</li>
+<li><code>if ("plan_only".equalsIgnoreCase(context.getMode())) {</code> — Checks whether the run mode is <code>"plan_only"</code> (case-insensitively). Using <code>"plan_only".equalsIgnoreCase(...)</code> (string literal on the left) is a null-safe idiom: if <code>context.getMode()</code> were <code>null</code>, this form would return <code>false</code> rather than throwing a <code>NullPointerException</code>. This is the <strong>short-circuit guard</strong> — the key Chain of Responsibility feature that allows a handler to stop the chain rather than forwarding the request.</li>
+<li><code>System.out.println("plan_only mode, stopping chain after plan");</code> — Prints a diagnostic message to standard output so the caller can see that chain propagation was intentionally halted, not silently dropped.</li>
+<li><code>return;</code> — Exits <code>handle()</code> immediately without calling <code>next.handle()</code>, terminating chain propagation. This is the mechanism by which <code>PlanStage</code> owns the decision to stop the chain.</li>
+<li><code>}</code> — Closes the <code>if</code> block.</li>
+<li><code>if (next != null) {</code> — Guards against a <code>NullPointerException</code>: only forwards to the next handler if one was actually wired. This makes <code>PlanStage</code> safe to use at the tail of a chain or in isolation.</li>
+<li><code>next.handle(context);</code> — Delegates to the successor, passing the same context object. Because <code>next</code> is typed as <code>ISubstrateStage</code>, this call is polymorphic — the runtime type of the actual handler determines which <code>handle()</code> executes.</li>
+<li><code>}</code> — Closes the null-guard <code>if</code> block.</li>
+<li><code>}</code> — Closes the <code>handle()</code> method body.</li>
+<li><code>}</code> — Closes the <code>PlanStage</code> class body.</li>
+</ul>
+<hr />
+<h3 id="executestagejava"><code>ExecuteStage.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.chain;
+
+public class ExecuteStage implements ISubstrateStage {
+
+    private ISubstrateStage next;
+
+    @Override
+    public void setNext(ISubstrateStage next) {
+        this.next = next;
+    }
+
+    @Override
+    public void handle(SubstrateStageContext context) {
+        context.setExecuted(&quot;executed&quot;);
+        if (next != null) {
+            next.handle(context);
+        }
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.chain;</code> — Declares the package for <code>ExecuteStage</code>, keeping it co-located with the other chain members.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>public class ExecuteStage implements ISubstrateStage {</code> — Declares the second concrete handler in the chain. <code>implements ISubstrateStage</code> binds it to the same interface contract. Opening brace starts the class body.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>private ISubstrateStage next;</code> — Holds the reference to the successor handler (<code>ProvisionStage</code> in the demo). Typed as the interface for the same decoupling reason as in <code>PlanStage</code>.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>@Override</code> — Compiler check that <code>setNext</code> implements the interface method.</li>
+<li><code>public void setNext(ISubstrateStage next) {</code> — Wiring method; called by the client to attach <code>ProvisionStage</code>. Opening brace starts the method body.</li>
+<li><code>this.next = next;</code> — Stores the successor reference.</li>
+<li><code>}</code> — Closes <code>setNext()</code>.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>@Override</code> — Compiler check that <code>handle</code> implements the interface method.</li>
+<li><code>public void handle(SubstrateStageContext context) {</code> — Processing method for the execute stage. Opening brace starts the method body.</li>
+<li><code>context.setExecuted("executed");</code> — Writes <code>"executed"</code> into the context's <code>executed</code> field. This is <code>ExecuteStage</code>'s entire work: it records that the execute phase ran. Unlike <code>PlanStage</code>, it has no mode-based short-circuit because execution always proceeds if the chain reaches this point.</li>
+<li><code>if (next != null) {</code> — Null-guard before forwarding, identical in purpose to the same guard in <code>PlanStage</code>.</li>
+<li><code>next.handle(context);</code> — Forwards the context to <code>ProvisionStage</code> (or whatever handler was wired as <code>next</code>), continuing the pipeline.</li>
+<li><code>}</code> — Closes the null-guard <code>if</code> block.</li>
+<li><code>}</code> — Closes the <code>handle()</code> method body.</li>
+<li><code>}</code> — Closes the <code>ExecuteStage</code> class body.</li>
+</ul>
+<hr />
+<h3 id="provisionstagejava"><code>ProvisionStage.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.chain;
+
+public class ProvisionStage implements ISubstrateStage {
+
+    private ISubstrateStage next;
+
+    @Override
+    public void setNext(ISubstrateStage next) {
+        this.next = next;
+    }
+
+    @Override
+    public void handle(SubstrateStageContext context) {
+        context.setProvisioned(&quot;provisioned&quot;);
+        if (next != null) {
+            next.handle(context);
+        }
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.chain;</code> — Declares the package; keeps <code>ProvisionStage</code> co-located with its peers.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>public class ProvisionStage implements ISubstrateStage {</code> — Declares the third concrete handler. It is the last handler wired in the demo chain, but its structure is identical to the others, showing that no handler needs special knowledge of its position. Opening brace starts the class body.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>private ISubstrateStage next;</code> — Successor reference field. In this demo it will remain <code>null</code> because no handler is wired after <code>ProvisionStage</code>, but the field exists so <code>ProvisionStage</code> can be placed in the middle of a longer chain in other configurations.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>@Override</code> — Compiler check for <code>setNext</code>.</li>
+<li><code>public void setNext(ISubstrateStage next) {</code> — Wiring method, same contract as the other handlers.</li>
+<li><code>this.next = next;</code> — Stores the successor reference (will be <code>null</code> in the demo, but the method is ready for other uses).</li>
+<li><code>}</code> — Closes <code>setNext()</code>.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>@Override</code> — Compiler check for <code>handle</code>.</li>
+<li><code>public void handle(SubstrateStageContext context) {</code> — Processing method. Opening brace starts the method body.</li>
+<li><code>context.setProvisioned("provisioned");</code> — Writes <code>"provisioned"</code> into the context's <code>provisioned</code> field, recording that the provisioning stage completed.</li>
+<li><code>if (next != null) {</code> — Null-guard. In the demo, <code>next</code> is <code>null</code>, so the chain stops here naturally — there is no extra <code>return</code> needed.</li>
+<li><code>next.handle(context);</code> — Would forward to the next handler if one existed, making <code>ProvisionStage</code> extensible (e.g. a <code>NotifyStage</code> could be appended without editing <code>ProvisionStage</code>).</li>
+<li><code>}</code> — Closes the null-guard <code>if</code> block.</li>
+<li><code>}</code> — Closes the <code>handle()</code> method body.</li>
+<li><code>}</code> — Closes the <code>ProvisionStage</code> class body.</li>
+</ul>
+<hr />
+<h3 id="chainofresponsibilitydesignpatternjava"><code>ChainOfResponsibilityDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.chain.ExecuteStage;
+import com.realusecase.patterns.chain.ISubstrateStage;
+import com.realusecase.patterns.chain.PlanStage;
+import com.realusecase.patterns.chain.ProvisionStage;
+import com.realusecase.patterns.chain.SubstrateStageContext;
+
+public class ChainOfResponsibilityDesignPattern {
+
+    public static void main(String[] args) {
+        ISubstrateStage plan = new PlanStage();
+        ISubstrateStage execute = new ExecuteStage();
+        ISubstrateStage provision = new ProvisionStage();
+        plan.setNext(execute);
+        execute.setNext(provision);
+
+        SubstrateStageContext full = new SubstrateStageContext(&quot;apply&quot;);
+        plan.handle(full);
+        System.out.println(&quot;apply: &quot; + full);
+
+        SubstrateStageContext planOnly = new SubstrateStageContext(&quot;plan_only&quot;);
+        plan.handle(planOnly);
+        System.out.println(&quot;plan_only: &quot; + planOnly);
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — Places the entry-point class one level above the chain sub-package. This is conventional: the client (main class) lives in a parent package while the pattern's internal classes live in a dedicated sub-package.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>import com.realusecase.patterns.chain.ExecuteStage;</code> — Brings <code>ExecuteStage</code> into scope. Without this import the compiler would not resolve the simple name <code>ExecuteStage</code> used on line 13.</li>
+<li><code>import com.realusecase.patterns.chain.ISubstrateStage;</code> — Brings <code>ISubstrateStage</code> into scope. The variables <code>plan</code>, <code>execute</code>, and <code>provision</code> are declared against this interface type, not the concrete types — this is programming to an interface, a core principle of the pattern.</li>
+<li><code>import com.realusecase.patterns.chain.PlanStage;</code> — Brings <code>PlanStage</code> into scope for the <code>new PlanStage()</code> constructor call.</li>
+<li><code>import com.realusecase.patterns.chain.ProvisionStage;</code> — Brings <code>ProvisionStage</code> into scope for the <code>new ProvisionStage()</code> constructor call.</li>
+<li><code>import com.realusecase.patterns.chain.SubstrateStageContext;</code> — Brings <code>SubstrateStageContext</code> into scope for constructing context objects.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>public class ChainOfResponsibilityDesignPattern {</code> — Declares the public driver class. Its sole purpose is to act as the <strong>client</strong> that constructs the chain and demonstrates its behaviour. Opening brace starts the class body.</li>
+<li><em>(blank line)</em> — Visual separation.</li>
+<li><code>public static void main(String[] args) {</code> — The JVM entry point. <code>public</code> so the JVM can call it from outside the class; <code>static</code> so it runs without needing a class instance; <code>void</code> because it has no return value; <code>String[] args</code> captures command-line arguments (unused here). Opening brace starts the method body.</li>
+<li><code>ISubstrateStage plan = new PlanStage();</code> — Instantiates <code>PlanStage</code> and stores it in a variable typed as <code>ISubstrateStage</code>. Declaring against the interface (not <code>PlanStage</code>) means the rest of the client code is insulated from implementation details of the handler; swapping in a different plan handler requires no further changes.</li>
+<li><code>ISubstrateStage execute = new ExecuteStage();</code> — Instantiates <code>ExecuteStage</code> behind the interface reference, for the same decoupling reason.</li>
+<li><code>ISubstrateStage provision = new ProvisionStage();</code> — Instantiates <code>ProvisionStage</code> behind the interface reference.</li>
+<li><code>plan.setNext(execute);</code> — Wires the first link: after <code>PlanStage</code> completes (when not short-circuited), it will call <code>execute.handle()</code>. This is the chain assembly step — the sender (<code>main</code>) is the only place that knows the chain topology.</li>
+<li><code>execute.setNext(provision);</code> — Wires the second link: after <code>ExecuteStage</code> completes, it will call <code>provision.handle()</code>. <code>ProvisionStage</code>'s <code>next</code> remains <code>null</code>, making it the terminal handler.</li>
+<li><em>(blank line)</em> — Visual separation between chain setup and the first test run.</li>
+<li><code>SubstrateStageContext full = new SubstrateStageContext("apply");</code> — Creates a context in <code>"apply"</code> mode. In infrastructure tooling, <code>apply</code> means "go all the way through — plan, execute, and provision".</li>
+<li><code>plan.handle(full);</code> — Fires the chain starting from <code>PlanStage</code>. The client calls only the first handler; the chain propagates internally without any further client involvement — this is the core of the pattern.</li>
+<li><code>System.out.println("apply: " + full);</code> — Prints the label <code>"apply: "</code> concatenated with <code>full.toString()</code>, which was auto-invoked by the <code>+</code> string concatenation operator. This shows the accumulated state of the context after the full chain has run.</li>
+<li><em>(blank line)</em> — Visual separation between the two test scenarios.</li>
+<li><code>SubstrateStageContext planOnly = new SubstrateStageContext("plan_only");</code> — Creates a second, independent context in <code>"plan_only"</code> mode. Using a fresh context guarantees that the first run's mutations do not bleed into the second run.</li>
+<li><code>plan.handle(planOnly);</code> — Fires the chain again from <code>PlanStage</code>, this time with the <code>plan_only</code> context. The same chain object (<code>plan</code>, <code>execute</code>, <code>provision</code>) is reused with a different context — handlers are stateless with respect to the request, so the same chain can safely handle multiple requests.</li>
+<li><code>System.out.println("plan_only: " + planOnly);</code> — Prints the label <code>"plan_only: "</code> concatenated with <code>planOnly.toString()</code>. Because <code>PlanStage</code> short-circuited the chain, <code>executed</code> and <code>provisioned</code> remain <code>null</code>, which will appear as the literal text <code>null</code> in the output.</li>
+<li><code>}</code> — Closes the <code>main()</code> method body.</li>
+<li><code>}</code> — Closes the <code>ChainOfResponsibilityDesignPattern</code> class body.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why this pattern was chosen</strong></p>
+<p>An infrastructure pipeline is a classic ordered-stage problem where different run modes skip different stages. Without Chain of Responsibility the logic devolves into a single fat method with deeply nested <code>if</code> blocks: <code>if (mode == "apply") { plan(); execute(); provision(); } else if (mode == "plan_only") { plan(); }</code>. Each new mode or new stage forces edits to that central method. Chain of Responsibility distributes the decision-making to the handlers themselves, meaning new stages or new short-circuit conditions can be added by inserting a new class and a single <code>setNext()</code> call.</p>
+<p><strong>Why <code>ISubstrateStage</code> instead of an abstract base class</strong></p>
+<p>An interface imposes no inheritance cost. In a real Spring/Quarkus application, handlers are often Spring Beans with their own inheritance hierarchies; forcing them to extend a base class would require multiple inheritance workarounds. An interface lets any existing class become a chain handler without refactoring.</p>
+<p><strong>Why <code>SubstrateStageContext</code> carries mutable state</strong></p>
+<p>The context acts as a shared blackboard. Each stage writes its outcome into the same object so that at the end of the chain the caller can interrogate the full accumulated result in one place. The alternative — returning values from <code>handle()</code> — would require each handler to collect, merge, and pass along the growing result set, coupling each handler to the structure of every predecessor's output.</p>
+<p><strong>Why <code>mode</code> is <code>final</code> in <code>SubstrateStageContext</code></strong></p>
+<p>The mode is a routing instruction from the caller. Allowing handlers to mutate it would be a security and correctness risk: a handler could silently redirect the remainder of the chain to a different mode. Making it <code>final</code> enforces that only the caller decides the run type.</p>
+<p><strong>Why the null-guard <code>if (next != null)</code> appears in every handler</strong></p>
+<p>It makes every handler self-contained and safe regardless of its position in the chain. A handler placed at the tail of the chain has no successor; without the guard it would throw a <code>NullPointerException</code>. With the guard, any handler can stand alone in a single-handler chain, making unit testing trivial.</p>
+<p><strong>Why <code>PlanStage</code> uses <code>"plan_only".equalsIgnoreCase()</code> (literal on the left)</strong></p>
+<p>If <code>context.getMode()</code> returned <code>null</code>, calling <code>null.equalsIgnoreCase("plan_only")</code> would throw a <code>NullPointerException</code>. By placing the non-null string literal on the left, the comparison safely returns <code>false</code> when the mode is <code>null</code>.</p>
+<p><strong>Trade-offs</strong></p>
+<table>
+<thead>
+<tr>
+<th>Pro</th>
+<th>Con</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Open/Closed: add stages without modifying existing ones</td>
+<td>Execution order is implicit; you must read <code>main()</code> to understand the topology</td>
+</tr>
+<tr>
+<td>Handlers are independently testable (pass a mock context)</td>
+<td>No built-in mechanism to guarantee a stage ran; context fields start as <code>null</code></td>
+</tr>
+<tr>
+<td>Chain can be reconfigured at runtime</td>
+<td>Deeply chained calls can be harder to debug in a stack trace</td>
+</tr>
+<tr>
+<td>Handlers are stateless; one chain can serve many requests concurrently</td>
+<td>If the chain is long, the call stack grows linearly with chain depth</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when main() runs)</h2>
+<pre><code>main() starts
+ |
+ +-- new PlanStage()      → plan (next=null)
+ +-- new ExecuteStage()   → execute (next=null)
+ +-- new ProvisionStage() → provision (next=null)
+ +-- plan.setNext(execute)      → plan.next = execute
+ +-- execute.setNext(provision) → execute.next = provision
+ |
+ |  === Run 1: mode=&quot;apply&quot; ===
+ +-- new SubstrateStageContext(&quot;apply&quot;) → full {mode=&quot;apply&quot;, plan=null, executed=null, provisioned=null}
+ +-- plan.handle(full)
+ |     context.setPlan(&quot;planned&quot;)      → full.plan = &quot;planned&quot;
+ |     &quot;plan_only&quot;.equalsIgnoreCase(&quot;apply&quot;) → false → do NOT short-circuit
+ |     next != null → true → call execute.handle(full)
+ |       context.setExecuted(&quot;executed&quot;)   → full.executed = &quot;executed&quot;
+ |       next != null → true → call provision.handle(full)
+ |         context.setProvisioned(&quot;provisioned&quot;) → full.provisioned = &quot;provisioned&quot;
+ |         next != null → false → return   ← chain ends naturally
+ |       provision.handle returns
+ |     execute.handle returns
+ |   plan.handle returns
+ +-- System.out.println(&quot;apply: &quot; + full)
+ |     full.toString() = &quot;plan=planned, executed=executed, provisioned=provisioned&quot;
+ |     prints: apply: plan=planned, executed=executed, provisioned=provisioned
+ |
+ |  === Run 2: mode=&quot;plan_only&quot; ===
+ +-- new SubstrateStageContext(&quot;plan_only&quot;) → planOnly {mode=&quot;plan_only&quot;, plan=null, executed=null, provisioned=null}
+ +-- plan.handle(planOnly)
+ |     context.setPlan(&quot;planned&quot;)      → planOnly.plan = &quot;planned&quot;
+ |     &quot;plan_only&quot;.equalsIgnoreCase(&quot;plan_only&quot;) → true → enter short-circuit block
+ |       System.out.println(&quot;plan_only mode, stopping chain after plan&quot;)
+ |         prints: plan_only mode, stopping chain after plan
+ |       return  ← chain stops; execute and provision are never called
+ |   plan.handle returns
+ +-- System.out.println(&quot;plan_only: &quot; + planOnly)
+ |     planOnly.toString() = &quot;plan=planned, executed=null, provisioned=null&quot;
+ |     prints: plan_only: plan=planned, executed=null, provisioned=null
+ |
+main() ends
+</code></pre>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>apply: plan=planned, executed=executed, provisioned=provisioned
+plan_only mode, stopping chain after plan
+plan_only: plan=planned, executed=null, provisioned=null
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># From the project root directory
+mvn -o clean package -pl RealUseCase_Chain_Of_Responsibility_Design_Pattern
+
+# Then run the main class
+java -cp RealUseCase_Chain_Of_Responsibility_Design_Pattern/target/classes \
+     com.realusecase.patterns.ChainOfResponsibilityDesignPattern
+</code></pre>
+<p>If building from the module directory directly:</p>
+<pre><code class="language-bash">cd RealUseCase_Behavioral/RealUseCase_Chain_Of_Responsibility_Design_Pattern
+mvn -o clean package
+java -cp target/classes com.realusecase.patterns.ChainOfResponsibilityDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ul>
+<li><strong>HTTP middleware / servlet filters</strong> — Each filter (authentication, rate-limiting, logging, CORS) either processes and forwards the request, or short-circuits with an error response. Java's <code>javax.servlet.Filter</code> and Spring's <code>HandlerInterceptor</code> are built directly on this pattern.</li>
+<li><strong>Logging frameworks</strong> — <code>java.util.logging</code> and Log4j route a log record up through <code>Handler</code>/<code>Appender</code> objects; each checks whether the record's level meets its threshold before writing and/or forwarding.</li>
+<li><strong>Event bubbling in UI frameworks</strong> — A click event propagates up the component tree; any component can consume it (stopping propagation) or let it continue to a parent.</li>
+<li><strong>Approval / escalation workflows</strong> — An expense report is first reviewed by a team lead; if the amount exceeds their approval limit they forward it to a manager, then a director — each handler checks authority and either approves or escalates.</li>
+<li><strong>Network protocol stacks</strong> — Incoming packets pass through decryption, decompression, deserialization, and routing layers. Each layer can drop a malformed packet (short-circuit) or pass it up.</li>
+<li><strong>Input validation pipelines</strong> — A form submission passes through a chain of validators (required-field check, format check, business-rule check); the first failing validator short-circuits with an error, preventing unnecessary downstream validation.</li>
+<li><strong>CI/CD stage gates</strong> — A pipeline (lint -&gt; test -&gt; build -&gt; deploy) can be halted at any stage; each stage either passes the artifact forward or fails the run, directly mirroring the <code>plan_only</code> short-circuit in this example.</li>
+<li><strong>Rate limiting and circuit-breaker middleware</strong> — A request passes through a token-bucket rate-limiter handler; if the bucket is empty the handler returns a <code>429</code> immediately without ever reaching the business logic handler further down the chain.</li>
+</ul>
+</body>
+</html>

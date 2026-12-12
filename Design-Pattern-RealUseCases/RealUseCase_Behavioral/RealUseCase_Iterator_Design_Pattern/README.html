@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Iterator Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="iterator-design-pattern-behavioral">Iterator Design Pattern (Behavioral)</h1>
+<p>A breadth-first traversal iterator over a JavaScript call-graph tree, implemented as a pure Java <code>Iterator&lt;Set&lt;String&gt;&gt;</code> with no external dependencies.</p>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>The Iterator pattern provides a standard way to sequentially access elements of a collection without exposing the underlying data structure.<br />
+In this project the "collection" is a tree of JavaScript function-call nodes, and the iterator hides the BFS bookkeeping so the caller only invokes <code>hasNext()</code> / <code>next()</code>.<br />
+This decouples the traversal algorithm (level-order / BFS) from both the node representation and the client that consumes the results.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>In a real JavaScript bundler or static-analysis tool (webpack, ESLint, Babel), the compiler builds an <strong>Abstract Syntax Tree (AST)</strong> or a <strong>call graph</strong> — a tree where every node is a function and edges are "calls" or "contains" relationships.<br />
+A tool that generates bundle manifests, dead-code reports, or flame graphs must walk this tree level by level to assign <strong>tree depth / layer</strong> information to each function.<br />
+Rather than hard-coding BFS loops throughout the tool, the team wraps the tree in a <code>JSNodeIterator</code> that yields one <code>Set&lt;String&gt;</code> of function IDs per call to <code>next()</code>.<br />
+Any downstream consumer (manifest writer, logger, UI renderer) simply calls <code>hasNext()</code> / <code>next()</code> — the exact same interface used by Java's for-each loop and the Collections framework — with no knowledge of how the tree is stored.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Iterator interface</strong></td>
+<td><code>java.util.Iterator&lt;E&gt;</code> — declares <code>hasNext()</code> and <code>next()</code></td>
+</tr>
+<tr>
+<td><strong>Concrete Iterator</strong></td>
+<td><code>JSNodeIterator</code> — implements BFS over the tree, yielding one level per <code>next()</code> call</td>
+</tr>
+<tr>
+<td><strong>Element / Node</strong></td>
+<td><code>JSNode</code> — stores one function's ID and its direct children</td>
+</tr>
+<tr>
+<td><strong>Client</strong></td>
+<td><code>IteratorDesignPattern.main()</code> — builds the tree, obtains an iterator, drives the loop</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code> «interface»
+ java.util.Iterator&lt;Set&lt;String&gt;&gt;
+ ─────────────────────────────────
+ + hasNext() : boolean
+ + next()    : Set&lt;String&gt;
+          △
+          │ implements
+          │
+ JSNodeIterator
+ ─────────────────────────────────
+ - currentLevel : List&lt;JSNode&gt;
+ ─────────────────────────────────
+ + JSNodeIterator(root: JSNode)
+ + hasNext() : boolean
+ + next()    : Set&lt;String&gt;
+          │ uses
+          ▼
+ JSNode
+ ─────────────────────────────────
+ - functionId : String
+ - children   : List&lt;JSNode&gt;
+ ─────────────────────────────────
+ + JSNode(functionId: String)
+ + addChild(child: JSNode) : JSNode
+ + getFunctionId() : String
+ + getChildren()   : List&lt;JSNode&gt;
+
+ IteratorDesignPattern  ──uses──▶  JSNode
+                        ──uses──▶  JSNodeIterator
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>JSNode</code></strong> — the node in the call graph; holds a function identifier and an ordered list of child nodes (functions that this function calls or contains).</li>
+<li><strong><code>JSNodeIterator</code></strong> — the concrete iterator; wraps the root <code>JSNode</code> and walks the tree level by level, returning all function IDs at depth N before moving to depth N+1.</li>
+<li><strong><code>IteratorDesignPattern</code></strong> — the demo entry point; constructs a small three-level tree and drives the iterator, printing each level's function IDs.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="jsnodejava"><code>JSNode.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.iterator;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class JSNode {
+
+    private final String functionId;
+    private final List&lt;JSNode&gt; children = new ArrayList&lt;&gt;();
+
+    public JSNode(String functionId) {
+        this.functionId = functionId;
+    }
+
+    public JSNode addChild(JSNode child) {
+        children.add(child);
+        return this;
+    }
+
+    public String getFunctionId() {
+        return functionId;
+    }
+
+    public List&lt;JSNode&gt; getChildren() {
+        return children;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.iterator;</code> — declares the package; places this class in the <code>iterator</code> sub-package so it is logically grouped with <code>JSNodeIterator</code> and separate from the top-level demo class.</li>
+<li><em>(blank line)</em> — visual separator between the package declaration and imports.</li>
+<li><code>import java.util.ArrayList;</code> — brings <code>ArrayList</code> into scope; it is the concrete <code>List</code> implementation used to back the <code>children</code> collection.</li>
+<li><code>import java.util.List;</code> — brings the <code>List</code> interface into scope so the field and method return type can be declared against the interface (programming to an interface, not an implementation).</li>
+<li><em>(blank line)</em> — visual separator between imports and the class declaration.</li>
+<li><code>public class JSNode {</code> — declares the class as <code>public</code> so it is accessible from other packages (specifically from <code>IteratorDesignPattern</code> in the parent package); opens the class body block.</li>
+<li><em>(blank line)</em> — visual separator before field declarations.</li>
+<li><code>private final String functionId;</code> — declares the function's unique identifier as <code>private</code> (encapsulated; external code must use the getter) and <code>final</code> (immutable after construction, making nodes safe to share without defensive copies).</li>
+<li><code>private final List&lt;JSNode&gt; children = new ArrayList&lt;&gt;();</code> — declares the mutable list of direct child nodes; <code>private</code> enforces access only through <code>addChild</code> / <code>getChildren</code>; <code>final</code> means the reference cannot be reassigned (the list itself is still mutable, allowing children to be added); initialised inline with an empty <code>ArrayList</code> so no constructor boilerplate is needed.</li>
+<li><em>(blank line)</em> — visual separator before the constructor.</li>
+<li><code>public JSNode(String functionId) {</code> — constructor accepting the function ID string; <code>public</code> so callers in any package can instantiate nodes; opens the constructor body block.</li>
+<li><code>this.functionId = functionId;</code> — assigns the parameter to the instance field; <code>this.</code> disambiguates the field from the parameter, which share the same name.</li>
+<li><code>}</code> — closes the constructor body block.</li>
+<li><em>(blank line)</em> — visual separator between constructor and first method.</li>
+<li><code>public JSNode addChild(JSNode child) {</code> — method that appends a child to this node; returns <code>JSNode</code> (not <code>void</code>) to support method chaining — the caller can write <code>new JSNode("a").addChild(new JSNode("a1"))</code> in a single expression; opens the method body block.</li>
+<li><code>children.add(child);</code> — appends the given child node to the <code>children</code> ArrayList; preserves insertion order, which will determine the order children appear in the BFS level.</li>
+<li><code>return this;</code> — returns the current node so the result of <code>addChild(...)</code> is the parent node itself, enabling fluent / builder-style chaining.</li>
+<li><code>}</code> — closes the <code>addChild</code> method body block.</li>
+<li><em>(blank line)</em> — visual separator between methods.</li>
+<li><code>public String getFunctionId() {</code> — accessor (getter) for the <code>functionId</code> field; <code>public</code> so <code>JSNodeIterator</code> can read the ID during traversal; opens the method body block.</li>
+<li><code>return functionId;</code> — returns the immutable string identifier for this node.</li>
+<li><code>}</code> — closes the <code>getFunctionId</code> method body block.</li>
+<li><em>(blank line)</em> — visual separator between methods.</li>
+<li><code>public List&lt;JSNode&gt; getChildren() {</code> — accessor for the children list; returns the <code>List</code> interface type (not <code>ArrayList</code>) to hide the concrete implementation; <code>public</code> so <code>JSNodeIterator</code> can access the children during BFS expansion; opens the method body block.</li>
+<li><code>return children;</code> — returns the live <code>ArrayList</code> reference; the iterator reads it with <code>addAll</code> but does not mutate it, so returning the live reference is safe in this context.</li>
+<li><code>}</code> — closes the <code>getChildren</code> method body block.</li>
+<li><code>}</code> — closes the <code>JSNode</code> class body block.</li>
+</ul>
+<hr />
+<h3 id="jsnodeiteratorjava"><code>JSNodeIterator.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.iterator;
+
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+public class JSNodeIterator implements Iterator&lt;Set&lt;String&gt;&gt; {
+
+    private List&lt;JSNode&gt; currentLevel;
+
+    public JSNodeIterator(JSNode root) {
+        this.currentLevel = new ArrayList&lt;&gt;();
+        this.currentLevel.add(root);
+    }
+
+    @Override
+    public boolean hasNext() {
+        return !currentLevel.isEmpty();
+    }
+
+    @Override
+    public Set&lt;String&gt; next() {
+        Set&lt;String&gt; ids = new LinkedHashSet&lt;&gt;();
+        List&lt;JSNode&gt; nextLevel = new ArrayList&lt;&gt;();
+        for (JSNode node : currentLevel) {
+            ids.add(node.getFunctionId());
+            nextLevel.addAll(node.getChildren());
+        }
+        currentLevel = nextLevel;
+        return ids;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.iterator;</code> — declares the package; same package as <code>JSNode</code> so both iterator and node are co-located in the same logical unit.</li>
+<li><em>(blank line)</em> — visual separator.</li>
+<li><code>import java.util.ArrayList;</code> — brings <code>ArrayList</code> into scope; used to create the <code>currentLevel</code> list and the <code>nextLevel</code> scratch list inside <code>next()</code>.</li>
+<li><code>import java.util.Iterator;</code> — brings the <code>java.util.Iterator</code> interface into scope; this is the GoF Iterator contract that <code>JSNodeIterator</code> will implement.</li>
+<li><code>import java.util.LinkedHashSet;</code> — brings <code>LinkedHashSet</code> into scope; used to collect function IDs per level while preserving insertion order (so IDs appear in the same order children were added) and automatically deduplicating them (a node ID can only appear once per level).</li>
+<li><code>import java.util.List;</code> — brings the <code>List</code> interface into scope for the <code>currentLevel</code> field and local variable type declarations.</li>
+<li><code>import java.util.Set;</code> — brings the <code>Set</code> interface into scope; used as the generic type parameter in <code>Iterator&lt;Set&lt;String&gt;&gt;</code> and as the return type of <code>next()</code>.</li>
+<li><em>(blank line)</em> — visual separator.</li>
+<li><code>public class JSNodeIterator implements Iterator&lt;Set&lt;String&gt;&gt; {</code> — declares the concrete iterator; <code>public</code> makes it accessible from the demo class in the parent package; <code>implements Iterator&lt;Set&lt;String&gt;&gt;</code> binds it to the standard Java iterator contract where each "element" is a <code>Set&lt;String&gt;</code> (one set of function IDs per tree level); opens the class body block.</li>
+<li><em>(blank line)</em> — visual separator before field declaration.</li>
+<li><code>private List&lt;JSNode&gt; currentLevel;</code> — the iterator's mutable state; holds the list of all nodes at the depth currently being processed; starts at the root level and advances one level per <code>next()</code> call; <code>private</code> because it is internal bookkeeping not meant for external access.</li>
+<li><em>(blank line)</em> — visual separator before constructor.</li>
+<li><code>public JSNodeIterator(JSNode root) {</code> — constructor accepting the tree root; <code>public</code> so the demo class can instantiate it; opens the constructor body block.</li>
+<li><code>this.currentLevel = new ArrayList&lt;&gt;();</code> — initialises <code>currentLevel</code> as an empty <code>ArrayList</code>; creates the mutable list that will track the current BFS frontier.</li>
+<li><code>this.currentLevel.add(root);</code> — seeds the frontier with the root node so that the first call to <code>next()</code> will process depth 0 (the root itself).</li>
+<li><code>}</code> — closes the constructor body block.</li>
+<li><em>(blank line)</em> — visual separator.</li>
+<li><code>@Override</code> — annotation instructing the compiler to verify that the method below actually overrides a method from a supertype (<code>Iterator.hasNext()</code>); catches typos such as <code>hasNext</code> vs <code>hasnext</code> at compile time.</li>
+<li><code>public boolean hasNext() {</code> — implementation of <code>Iterator.hasNext()</code>; returns <code>true</code> if there are more levels to visit; opens the method body block.</li>
+<li><code>return !currentLevel.isEmpty();</code> — the iterator has more elements as long as the current-level frontier is non-empty; an empty frontier means all tree levels have been exhausted.</li>
+<li><code>}</code> — closes the <code>hasNext</code> method body block.</li>
+<li><em>(blank line)</em> — visual separator.</li>
+<li><code>@Override</code> — same compile-time contract check as above, now for <code>Iterator.next()</code>.</li>
+<li><code>public Set&lt;String&gt; next() {</code> — implementation of <code>Iterator.next()</code>; processes the entire current frontier in one call and returns the set of function IDs at that depth; opens the method body block.</li>
+<li><code>Set&lt;String&gt; ids = new LinkedHashSet&lt;&gt;();</code> — creates the result set for this level; <code>LinkedHashSet</code> preserves insertion order (IDs are added in the same order as the nodes in <code>currentLevel</code>) and silently deduplicates — though in a well-formed call graph a function ID is unique, the set guards against accidental duplicates.</li>
+<li><code>List&lt;JSNode&gt; nextLevel = new ArrayList&lt;&gt;();</code> — scratch list for collecting all children of every node on the current level; these children form the next BFS frontier; created fresh on each <code>next()</code> call so it starts empty.</li>
+<li><code>for (JSNode node : currentLevel) {</code> — iterates over every node in the current BFS frontier; opens the for-each loop body block.</li>
+<li><code>ids.add(node.getFunctionId());</code> — adds the current node's function ID to the result set; because <code>Set</code> is used, a duplicate ID would be silently ignored.</li>
+<li><code>nextLevel.addAll(node.getChildren());</code> — appends all of the current node's children to the next-level list; order is preserved because both <code>getChildren()</code> returns an <code>ArrayList</code> and <code>addAll</code> appends in encounter order.</li>
+<li><code>}</code> — closes the for-each loop body block; after this, <code>ids</code> contains every ID at the current depth and <code>nextLevel</code> contains every node at the next depth.</li>
+<li><code>currentLevel = nextLevel;</code> — advances the frontier by replacing <code>currentLevel</code> with the newly collected children; this is the state mutation that moves the iterator one level deeper on each call.</li>
+<li><code>return ids;</code> — returns the set of function IDs for the level just processed.</li>
+<li><code>}</code> — closes the <code>next</code> method body block.</li>
+<li><code>}</code> — closes the <code>JSNodeIterator</code> class body block.</li>
+</ul>
+<hr />
+<h3 id="iteratordesignpatternjava"><code>IteratorDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.iterator.JSNode;
+import com.realusecase.patterns.iterator.JSNodeIterator;
+
+public class IteratorDesignPattern {
+
+    public static void main(String[] args) {
+        JSNode root = new JSNode(&quot;root&quot;);
+        root.addChild(new JSNode(&quot;a&quot;).addChild(new JSNode(&quot;a1&quot;)));
+        root.addChild(new JSNode(&quot;b&quot;));
+
+        JSNodeIterator iterator = new JSNodeIterator(root);
+        while (iterator.hasNext()) {
+            System.out.println(&quot;level: &quot; + iterator.next());
+        }
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — places this class at the top level of the <code>com.realusecase.patterns</code> package (one level above the <code>iterator</code> sub-package), acting as the demo entry point for the whole module.</li>
+<li><em>(blank line)</em> — visual separator.</li>
+<li><code>import com.realusecase.patterns.iterator.JSNode;</code> — brings <code>JSNode</code> from the sub-package into scope so the demo can instantiate tree nodes without a fully-qualified name.</li>
+<li><code>import com.realusecase.patterns.iterator.JSNodeIterator;</code> — brings <code>JSNodeIterator</code> into scope so the demo can instantiate the iterator without a fully-qualified name.</li>
+<li><em>(blank line)</em> — visual separator.</li>
+<li><code>public class IteratorDesignPattern {</code> — declares the demo class; <code>public</code> makes it a valid Maven-compiled entry point visible from any context; opens the class body block.</li>
+<li><em>(blank line)</em> — visual separator before the <code>main</code> method.</li>
+<li><code>public static void main(String[] args) {</code> — standard Java entry point; <code>public</code> so the JVM can call it; <code>static</code> so no instance is needed; <code>void</code> because the program returns by exiting; <code>String[] args</code> receives any command-line arguments (none are used here); opens the method body block.</li>
+<li><code>JSNode root = new JSNode("root");</code> — creates the root node of the call graph with the identifier <code>"root"</code>; this represents the top-level JavaScript module entry point or the program's root function.</li>
+<li><code>root.addChild(new JSNode("a").addChild(new JSNode("a1")));</code> — in a single chained expression: (1) creates a leaf node with ID <code>"a1"</code>, (2) creates an intermediate node with ID <code>"a"</code>, (3) calls <code>addChild(a1Node)</code> on the <code>"a"</code> node (returns the <code>"a"</code> node), (4) calls <code>root.addChild(aNode)</code> to attach <code>"a"</code> (with its child <code>"a1"</code>) as the first child of <code>root</code>; demonstrates the builder-style fluent API.</li>
+<li><code>root.addChild(new JSNode("b"));</code> — creates a leaf node with ID <code>"b"</code> and adds it as the second child of <code>root</code>; <code>"b"</code> has no children, representing a function that makes no further calls.</li>
+<li><em>(blank line)</em> — visual separator between tree construction and iteration.</li>
+<li><code>JSNodeIterator iterator = new JSNodeIterator(root);</code> — constructs the concrete iterator, passing <code>root</code> as the starting point; internally seeds <code>currentLevel</code> with <code>[root]</code>.</li>
+<li><code>while (iterator.hasNext()) {</code> — standard iterator loop; continues as long as there are unseen tree levels; opens the loop body block.</li>
+<li><code>System.out.println("level: " + iterator.next());</code> — calls <code>iterator.next()</code> to get the <code>Set&lt;String&gt;</code> for the current depth, concatenates it with the label <code>"level: "</code>, and prints the result to stdout; <code>Set.toString()</code> renders as <code>[elem1, elem2, ...]</code>.</li>
+<li><code>}</code> — closes the while loop body block; after this line the iteration is complete and all levels have been printed.</li>
+<li><code>}</code> — closes the <code>main</code> method body block.</li>
+<li><code>}</code> — closes the <code>IteratorDesignPattern</code> class body block.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why the Iterator pattern was chosen</strong></p>
+<p>The tree traversal algorithm (BFS level-order) is non-trivial — it requires maintaining a frontier queue and swapping it on every step. Without the pattern, this logic would be duplicated in every consumer (the manifest writer, the dead-code reporter, the UI renderer). By encapsulating it in <code>JSNodeIterator</code>, the algorithm is written once, tested once, and reused everywhere through the <code>java.util.Iterator</code> interface that all Java developers already know.</p>
+<p><strong>Why <code>Iterator&lt;Set&lt;String&gt;&gt;</code> rather than <code>Iterator&lt;String&gt;</code></strong></p>
+<p>Yielding one <code>Set&lt;String&gt;</code> per call gives the caller the entire BFS level in one step. This is essential for use cases where level membership matters — e.g., "all functions at depth 2 will be in the same bundle chunk". If the element type were <code>String</code> (one ID per call, flattened), the level structure would be lost.</p>
+<p><strong>Why <code>LinkedHashSet</code> for the result</strong></p>
+<p><code>LinkedHashSet</code> provides two properties simultaneously: (1) deduplication — no function ID appears twice on the same level; (2) deterministic ordering — IDs are returned in the same order children were added, making output predictable and test-friendly. A plain <code>HashSet</code> would deduplicate but not preserve order; a <code>List</code> would preserve order but not deduplicate.</p>
+<p><strong>Why <code>addChild</code> returns <code>this</code> instead of <code>void</code></strong></p>
+<p>Returning <code>this</code> enables the fluent builder idiom (<code>new JSNode("a").addChild(new JSNode("a1"))</code>), eliminating the need for a separate local variable just to build a subtree. It is a common Java pattern when an operation belongs on the same object and intermediate variables have no other use.</p>
+<p><strong>Why <code>functionId</code> is <code>final</code></strong></p>
+<p>A node's identity never changes after creation. Marking the field <code>final</code> communicates that guarantee to readers and prevents accidental reassignment. It also makes nodes inherently thread-safe with respect to their ID (though not their children list).</p>
+<p><strong>Trade-offs</strong></p>
+<ul>
+<li>The iterator is not rewindable: once <code>next()</code> has been called, the consumed levels are discarded. A second pass requires constructing a new <code>JSNodeIterator</code>.</li>
+<li><code>getChildren()</code> returns the live list, not a defensive copy. External code that holds a reference could mutate the tree while iteration is in progress, causing incorrect results. For production use, <code>getChildren()</code> should return <code>Collections.unmodifiableList(children)</code>.</li>
+<li><code>next()</code> does not throw <code>NoSuchElementException</code> when the frontier is empty (it would return an empty set and then set <code>currentLevel</code> to an empty list). The <code>java.util.Iterator</code> contract requires <code>NoSuchElementException</code> to be thrown when there are no more elements. For production code, a guard should be added at the top of <code>next()</code>.</li>
+</ul>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when main() runs)</h2>
+<p><strong>Tree construction:</strong></p>
+<pre><code>root
+├── a
+│   └── a1
+└── b
+</code></pre>
+<ol>
+<li><code>new JSNode("root")</code> creates root; <code>root.children = []</code>.</li>
+<li><code>new JSNode("a1")</code> creates the <code>a1</code> leaf; <code>a1.children = []</code>.</li>
+<li><code>new JSNode("a")</code> creates the <code>a</code> intermediate node; <code>a.children = []</code>.</li>
+<li><code>a.addChild(a1)</code> appends <code>a1</code> into <code>a.children</code>; returns <code>a</code>; <code>a.children = [a1]</code>.</li>
+<li><code>root.addChild(a)</code> appends <code>a</code> into <code>root.children</code>; returns <code>root</code>; <code>root.children = [a]</code>.</li>
+<li><code>new JSNode("b")</code> creates the <code>b</code> leaf; <code>b.children = []</code>.</li>
+<li><code>root.addChild(b)</code> appends <code>b</code>; returns <code>root</code>; <code>root.children = [a, b]</code>.</li>
+</ol>
+<p><strong>Iterator construction:</strong></p>
+<ol>
+<li><code>new JSNodeIterator(root)</code> — <code>currentLevel = [root]</code>.</li>
+</ol>
+<p><strong>Loop — iteration 1:</strong></p>
+<ol>
+<li><code>hasNext()</code> — <code>currentLevel = [root]</code>, not empty → <code>true</code>.</li>
+<li><code>next()</code> enters:<ul>
+<li><code>ids = {}</code>, <code>nextLevel = []</code>.</li>
+<li>Process <code>root</code>: <code>ids = {"root"}</code>, <code>nextLevel = [a, b]</code>.</li>
+<li><code>currentLevel = [a, b]</code>.</li>
+<li>Returns <code>{"root"}</code>.</li>
+</ul>
+</li>
+<li>Prints: <code>level: [root]</code>.</li>
+</ol>
+<p><strong>Loop — iteration 2:</strong></p>
+<ol>
+<li><code>hasNext()</code> — <code>currentLevel = [a, b]</code>, not empty → <code>true</code>.</li>
+<li><code>next()</code> enters:<ul>
+<li><code>ids = {}</code>, <code>nextLevel = []</code>.</li>
+<li>Process <code>a</code>: <code>ids = {"a"}</code>, <code>nextLevel = [a1]</code>.</li>
+<li>Process <code>b</code>: <code>ids = {"a", "b"}</code>, <code>nextLevel = [a1]</code> (b has no children, <code>addAll</code> adds nothing).</li>
+<li><code>currentLevel = [a1]</code>.</li>
+<li>Returns <code>{"a", "b"}</code>.</li>
+</ul>
+</li>
+<li>Prints: <code>level: [a, b]</code>.</li>
+</ol>
+<p><strong>Loop — iteration 3:</strong></p>
+<ol>
+<li><code>hasNext()</code> — <code>currentLevel = [a1]</code>, not empty → <code>true</code>.</li>
+<li><code>next()</code> enters:<ul>
+<li><code>ids = {}</code>, <code>nextLevel = []</code>.</li>
+<li>Process <code>a1</code>: <code>ids = {"a1"}</code>, <code>nextLevel = []</code> (a1 has no children).</li>
+<li><code>currentLevel = []</code>.</li>
+<li>Returns <code>{"a1"}</code>.</li>
+</ul>
+</li>
+<li>Prints: <code>level: [a1]</code>.</li>
+</ol>
+<p><strong>Loop exits:</strong></p>
+<ol>
+<li><code>hasNext()</code> — <code>currentLevel = []</code>, empty → <code>false</code>.</li>
+<li>While loop terminates. Program ends.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>level: [root]
+level: [a, b]
+level: [a1]
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># Build (offline, from project root)
+mvn -o clean package -pl RealUseCase_Behavioral/RealUseCase_Iterator_Design_Pattern
+
+# Run
+java -cp RealUseCase_Behavioral/RealUseCase_Iterator_Design_Pattern/target/classes \
+     com.realusecase.patterns.IteratorDesignPattern
+</code></pre>
+<p>Or from inside the module directory:</p>
+<pre><code class="language-bash">mvn -o clean package
+java -cp target/classes com.realusecase.patterns.IteratorDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ul>
+<li><strong>HTML/XML DOM traversal</strong> — walk a document tree level by level to apply CSS specificity rules or find all elements at a given nesting depth.</li>
+<li><strong>Git commit graph</strong> — iterate through commits breadth-first to find the nearest common ancestor of two branches (used by <code>git merge-base</code>).</li>
+<li><strong>Microservice dependency graph</strong> — given a root service, yield all direct dependencies at depth 1, transitive at depth 2, etc., to compute deployment order or blast-radius analysis.</li>
+<li><strong>Folder/file tree listing</strong> — implement a directory iterator that yields one <code>Set&lt;Path&gt;</code> per directory depth, enabling tools like <code>find -maxdepth</code>.</li>
+<li><strong>Social network BFS</strong> — "friends of friends" queries: each <code>next()</code> call returns the set of accounts at the next degree of separation, enabling early stopping when the target is found.</li>
+<li><strong>Build system task graph</strong> — iterate tasks level by level so that all tasks at the same depth (no inter-dependencies) can be dispatched in parallel, maximising throughput.</li>
+<li><strong>Neural network layer inspection</strong> — traverse layers of a computation graph level by level for debugging gradient flow or visualising activation shapes.</li>
+</ul>
+</body>
+</html>

@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Factory Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="factory-design-pattern-creational">Factory Design Pattern (Creational)</h1>
+<blockquote>
+<p>A centralised registry that hands the caller the right database-service implementation for a given <code>DBType</code> — without the caller ever using <code>new</code> directly.</p>
+</blockquote>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>The Factory pattern separates the responsibility of <em>constructing</em> an object from the responsibility of <em>using</em> it. Instead of every call-site deciding which concrete class to instantiate, a single factory object owns that decision and returns the correct implementation behind a shared interface. This keeps the call-site decoupled from every concrete class and makes it trivial to add or swap implementations without touching any consumer code.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>In real microservices it is common to support multiple backing stores — a document store (MongoDB) for flexible schemas, a relational store (PostgreSQL) for transactional data, and a graph store (Neo4j) for relationship queries. Each store needs its own repository/service implementation, but the application layer should not be littered with <code>if (db == MONGO) ... else if (db == POSTGRES) ...</code> chains. A factory (or, in Spring applications, a strategy registry initialised from the IoC container) centralises that dispatch. The <code>CrudFactory</code> class here mirrors exactly that pattern: it is constructed once with all known implementations, and thereafter any consumer retrieves the right one by passing a <code>DBType</code> key.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>There are four moving parts:</p>
+<ol>
+<li><strong>Product interface</strong> (<code>ICrudService</code>) — declares the contract every concrete implementation must honour.</li>
+<li><strong>Concrete products</strong> (<code>MongoCrudService</code>, <code>PostgresCrudService</code>, <code>Neo4jCrudService</code>) — implement the contract for one specific database.</li>
+<li><strong>Factory</strong> (<code>CrudFactory</code>) — receives all concrete products at construction time, indexes them by their own declared <code>DBType</code>, and later returns the correct one on demand.</li>
+<li><strong>Client</strong> (<code>FactoryDesignPattern.main</code>) — asks the factory for a product by key and calls methods on the interface; it never refers to any concrete class after construction.</li>
+</ol>
+<p>The key design choice here is <em>registration-by-self-declaration</em>: each concrete service tells the factory which key it owns (via <code>dbType()</code>), rather than the factory hardcoding the mapping. This is the self-registering variant of the Factory pattern, identical to how Spring's <code>@Component</code> beans can be injected as a <code>List&lt;ICrudService&gt;</code> and then mapped into a registry.</p>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code> «interface»
+ ICrudService
+ +-----------------+
+ | +dbType():DBType|
+ | +read(id:String)|
+ |  :String        |
+ +--------+--------+
+          ^
+          | implements
+  +-------+-------+--------+
+  |               |        |
+MongoCrudService  Postgres  Neo4jCrudService
+                  CrudService
+
+       «enum»
+       DBType
+  +------------------+
+  | MONGO            |
+  | POSTGRES         |
+  | NEO4J            |
+  +------------------+
+
+       CrudFactory
+  +--------------------------------------------+
+  | -crudByType: EnumMap&lt;DBType,ICrudService&gt;  |
+  +--------------------------------------------+
+  | +CrudFactory(List&lt;? extends ICrudService&gt;) |
+  | +getCrudInstance(DBType): ICrudService     |
+  +--------------------------------------------+
+          uses
+          +-----------&gt; ICrudService
+          +-----------&gt; DBType
+
+  FactoryDesignPattern (client / main)
+  +--------------------------------------------+
+  | +main(String[]):void                       |
+  +--------------------------------------------+
+          creates --&gt; CrudFactory
+          uses    --&gt; DBType
+          uses    --&gt; ICrudService (via factory)
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>ICrudService</code></strong> — product interface; defines the two methods every database service must implement: <code>dbType()</code> (self-identification) and <code>read(String id)</code> (data retrieval).</li>
+<li><strong><code>DBType</code></strong> — enum acting as a type-safe key; eliminates stringly-typed dispatch and makes the switch exhaustive.</li>
+<li><strong><code>MongoCrudService</code></strong> — concrete product for MongoDB; owns the <code>MONGO</code> key and returns MongoDB-flavoured read results.</li>
+<li><strong><code>PostgresCrudService</code></strong> — concrete product for PostgreSQL; owns the <code>POSTGRES</code> key.</li>
+<li><strong><code>Neo4jCrudService</code></strong> — concrete product for Neo4j; owns the <code>NEO4J</code> key.</li>
+<li><strong><code>CrudFactory</code></strong> — factory / registry; built once from the full list of products, stores them in an <code>EnumMap</code>, and resolves lookups in O(1).</li>
+<li><strong><code>FactoryDesignPattern</code></strong> — client and entry point; wires the factory and demonstrates look-up-and-use.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<hr />
+<h3 id="icrudservicejava"><code>ICrudService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.factory;
+
+public interface ICrudService {
+
+    DBType dbType();
+
+    String read(String id);
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.factory;</code> — declares that this compilation unit belongs to the <code>com.realusecase.patterns.factory</code> package; Java uses this declaration to resolve cross-package references and to determine where the compiled <code>.class</code> file is placed under the output directory.</li>
+<li><em>(blank line)</em> — visual separation between the package declaration and the type declaration; no runtime effect.</li>
+<li><code>public interface ICrudService {</code> — opens the definition of a public interface named <code>ICrudService</code>; being <code>public</code> means any class in any package can implement or reference it; being an <code>interface</code> means it declares a contract of abstract methods with no implementation state; the opening <code>{</code> begins the interface body.</li>
+<li><em>(blank line)</em> — blank line for readability inside the interface body.</li>
+<li><code>DBType dbType();</code> — declares an abstract method <code>dbType</code> that takes no arguments and returns a <code>DBType</code>; this method serves as the <em>self-identification hook</em>: every implementing class must return the enum constant that identifies which database it is responsible for, enabling the factory to build its registry automatically without any hardcoded mapping.</li>
+<li><em>(blank line)</em> — blank line between method declarations for readability.</li>
+<li><code>String read(String id);</code> — declares an abstract method <code>read</code> that accepts a single <code>String</code> argument named <code>id</code> and returns a <code>String</code>; this is the actual data-access operation whose behaviour varies by database; returning a plain <code>String</code> keeps the example self-contained (in production this would return a domain entity or a <code>CompletableFuture</code>).</li>
+<li><code>}</code> — closes the interface body.</li>
+</ul>
+<hr />
+<h3 id="dbtypejava"><code>DBType.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.factory;
+
+public enum DBType {
+    MONGO, POSTGRES, NEO4J;
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.factory;</code> — declares this type as part of the <code>com.realusecase.patterns.factory</code> package, co-located with <code>ICrudService</code> and <code>CrudFactory</code> so that all factory-level types share a package boundary.</li>
+<li><em>(blank line)</em> — separates the package declaration from the type declaration.</li>
+<li><code>public enum DBType {</code> — opens the definition of a public enum named <code>DBType</code>; <code>enum</code> is a special class whose instances are a fixed, named set of constants; being <code>public</code> allows it to be used as a method return type and parameter type across all packages in this project; the <code>{</code> opens the enum body.</li>
+<li><code>MONGO, POSTGRES, NEO4J;</code> — declares the three enum constants, comma-separated, terminated by a semicolon; <code>MONGO</code> represents a MongoDB database; <code>POSTGRES</code> represents a PostgreSQL relational database; <code>NEO4J</code> represents a Neo4j graph database; using an enum instead of strings or integers makes the factory map exhaustive and prevents typos, because the compiler rejects any value that is not one of these three.</li>
+<li><code>}</code> — closes the enum body.</li>
+</ul>
+<hr />
+<h3 id="icrudservice-product-interface-and-dbtype-enum-key-are-both-in-the-factory-package-the-three-concrete-products-live-in-the-sub-package-factoryconcret"><code>ICrudService</code> (product interface) and <code>DBType</code> (enum key) are both in the <code>factory</code> package. The three concrete products live in the sub-package <code>factory.concret</code>.</h3>
+<hr />
+<h3 id="mongocrudservicejava"><code>MongoCrudService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.factory.concret;
+
+import com.realusecase.patterns.factory.DBType;
+import com.realusecase.patterns.factory.ICrudService;
+
+public class MongoCrudService implements ICrudService {
+
+    @Override
+    public DBType dbType() {
+        return DBType.MONGO;
+    }
+
+    @Override
+    public String read(String id) {
+        return &quot;mongo document &quot; + id;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.factory.concret;</code> — declares this class to be in the <code>concret</code> sub-package; grouping all concrete products in their own sub-package is a structural convention that separates the public API (interface + enum + factory) from the implementations; note the intentional spelling "concret" (without the trailing 'e') which mirrors some European naming conventions and is used consistently across this project.</li>
+<li><em>(blank line)</em> — separates package declaration from import statements.</li>
+<li><code>import com.realusecase.patterns.factory.DBType;</code> — brings <code>DBType</code> into this compilation unit's namespace so that <code>DBType.MONGO</code> can be referenced without its fully-qualified path.</li>
+<li><code>import com.realusecase.patterns.factory.ICrudService;</code> — brings <code>ICrudService</code> into scope so the <code>implements</code> clause and the <code>@Override</code> annotations resolve correctly at compile time.</li>
+<li><em>(blank line)</em> — separates imports from the class declaration.</li>
+<li><code>public class MongoCrudService implements ICrudService {</code> — declares a public, concrete class named <code>MongoCrudService</code> that fulfils the <code>ICrudService</code> contract; <code>implements ICrudService</code> makes the compiler enforce that both abstract methods (<code>dbType</code> and <code>read</code>) are provided; the <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — readability gap before the first method.</li>
+<li><code>@Override</code> — instructs the compiler to verify that the following method actually overrides or implements a method from a supertype; if <code>dbType()</code> did not exist in <code>ICrudService</code>, the compilation would fail, preventing silent mismatches.</li>
+<li><code>public DBType dbType() {</code> — declares the concrete implementation of <code>ICrudService.dbType()</code>; it is <code>public</code> to satisfy the access-widening rule (an interface method is implicitly <code>public</code>, so its implementation must also be <code>public</code>); the <code>{</code> opens the method body.</li>
+<li><code>return DBType.MONGO;</code> — returns the enum constant <code>MONGO</code>, self-identifying this service as the MongoDB implementation; when <code>CrudFactory</code> streams all services and calls <code>dbType()</code> on each, this return value becomes the map key that routes future callers to this exact object.</li>
+<li><code>}</code> — closes the <code>dbType()</code> method body.</li>
+<li><em>(blank line)</em> — separates the two method implementations.</li>
+<li><code>@Override</code> — same purpose as above: compile-time guard that <code>read(String id)</code> genuinely overrides <code>ICrudService.read</code>.</li>
+<li><code>public String read(String id) {</code> — declares the concrete implementation of <code>ICrudService.read</code>; receives the record identifier as a <code>String</code>; the <code>{</code> opens the method body.</li>
+<li><code>return "mongo document " + id;</code> — concatenates the literal prefix <code>"mongo document "</code> with the supplied <code>id</code> and returns the result; in production this line would be replaced with a call to the MongoDB Java driver's <code>find</code> or <code>findById</code> operation; the prefix makes it unambiguous which database was actually invoked when the output is printed.</li>
+<li><code>}</code> — closes the <code>read</code> method body.</li>
+<li><code>}</code> — closes the <code>MongoCrudService</code> class body.</li>
+</ul>
+<hr />
+<h3 id="postgrescrudservicejava"><code>PostgresCrudService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.factory.concret;
+
+import com.realusecase.patterns.factory.DBType;
+import com.realusecase.patterns.factory.ICrudService;
+
+public class PostgresCrudService implements ICrudService {
+
+    @Override
+    public DBType dbType() {
+        return DBType.POSTGRES;
+    }
+
+    @Override
+    public String read(String id) {
+        return &quot;postgres row &quot; + id;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.factory.concret;</code> — places this class in the same <code>concret</code> sub-package as the other concrete products, keeping all implementations co-located and separated from the factory API.</li>
+<li><em>(blank line)</em> — visual gap between package declaration and imports.</li>
+<li><code>import com.realusecase.patterns.factory.DBType;</code> — brings <code>DBType</code> into scope so the <code>POSTGRES</code> constant can be referenced without full qualification.</li>
+<li><code>import com.realusecase.patterns.factory.ICrudService;</code> — brings <code>ICrudService</code> into scope for the <code>implements</code> clause and the <code>@Override</code> validation.</li>
+<li><em>(blank line)</em> — gap between imports and class declaration.</li>
+<li><code>public class PostgresCrudService implements ICrudService {</code> — declares the concrete PostgreSQL implementation; <code>implements ICrudService</code> commits the class to providing both contract methods; <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — readability space before the first method.</li>
+<li><code>@Override</code> — compile-time verification that <code>dbType()</code> overrides the interface method.</li>
+<li><code>public DBType dbType() {</code> — begins the self-identification method; <code>{</code> opens the method body.</li>
+<li><code>return DBType.POSTGRES;</code> — returns the <code>POSTGRES</code> enum constant so the factory maps this service under the <code>POSTGRES</code> key; this is the only line that differs structurally from <code>MongoCrudService.dbType()</code>, and it is the single line that routes all PostgreSQL lookups here.</li>
+<li><code>}</code> — closes the <code>dbType()</code> method body.</li>
+<li><em>(blank line)</em> — gap between the two methods.</li>
+<li><code>@Override</code> — compile-time check for <code>read</code>.</li>
+<li><code>public String read(String id) {</code> — begins the data-retrieval method; <code>{</code> opens the method body.</li>
+<li><code>return "postgres row " + id;</code> — returns a string that simulates fetching a row from a PostgreSQL table by primary key; in production this would execute a JDBC or JPA query; the <code>"postgres row "</code> prefix makes the origin of the result visible in the output.</li>
+<li><code>}</code> — closes the <code>read</code> method body.</li>
+<li><code>}</code> — closes the <code>PostgresCrudService</code> class body.</li>
+</ul>
+<hr />
+<h3 id="neo4jcrudservicejava"><code>Neo4jCrudService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.factory.concret;
+
+import com.realusecase.patterns.factory.DBType;
+import com.realusecase.patterns.factory.ICrudService;
+
+public class Neo4jCrudService implements ICrudService {
+
+    @Override
+    public DBType dbType() {
+        return DBType.NEO4J;
+    }
+
+    @Override
+    public String read(String id) {
+        return &quot;neo4j node &quot; + id;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.factory.concret;</code> — same <code>concret</code> sub-package as the other implementations; consistent placement.</li>
+<li><em>(blank line)</em> — visual separator.</li>
+<li><code>import com.realusecase.patterns.factory.DBType;</code> — brings <code>DBType</code> into scope for the <code>NEO4J</code> constant reference.</li>
+<li><code>import com.realusecase.patterns.factory.ICrudService;</code> — brings <code>ICrudService</code> into scope for the <code>implements</code> clause.</li>
+<li><em>(blank line)</em> — gap before class declaration.</li>
+<li><code>public class Neo4jCrudService implements ICrudService {</code> — declares the Neo4j concrete product; the <code>implements ICrudService</code> pledge forces both contract methods to be implemented; <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — readability space.</li>
+<li><code>@Override</code> — compile-time guard on <code>dbType()</code>.</li>
+<li><code>public DBType dbType() {</code> — begins the self-identification method; <code>{</code> opens the body.</li>
+<li><code>return DBType.NEO4J;</code> — returns the <code>NEO4J</code> enum constant, registering this service under the graph-database key in the factory's map.</li>
+<li><code>}</code> — closes <code>dbType()</code>.</li>
+<li><em>(blank line)</em> — gap between methods.</li>
+<li><code>@Override</code> — compile-time guard on <code>read()</code>.</li>
+<li><code>public String read(String id) {</code> — begins the data-retrieval method; <code>{</code> opens the body.</li>
+<li><code>return "neo4j node " + id;</code> — returns a string that simulates fetching a node from the Neo4j graph by id; the <code>"neo4j node "</code> prefix makes it clear in the output that the graph-database path was taken.</li>
+<li><code>}</code> — closes <code>read()</code>.</li>
+<li><code>}</code> — closes the <code>Neo4jCrudService</code> class body.</li>
+</ul>
+<hr />
+<h3 id="crudfactoryjava"><code>CrudFactory.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.factory;
+
+import java.util.EnumMap;
+import java.util.List;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+public class CrudFactory {
+
+    private final EnumMap&lt;DBType, ICrudService&gt; crudByType;
+
+    public CrudFactory(List&lt;? extends ICrudService&gt; services) {
+        this.crudByType = services.stream().collect(Collectors.toMap(ICrudService::dbType,
+                Function.identity(), (a, b) -&gt; b, () -&gt; new EnumMap&lt;&gt;(DBType.class)));
+    }
+
+    public ICrudService getCrudInstance(DBType dbType) {
+        return crudByType.get(dbType);
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.factory;</code> — places the factory in the top-level <code>factory</code> package alongside <code>ICrudService</code> and <code>DBType</code>; these three form the public surface that callers depend on, so they share a package.</li>
+<li><em>(blank line)</em> — separator before imports.</li>
+<li><code>import java.util.EnumMap;</code> — brings <code>EnumMap</code> into scope; <code>EnumMap</code> is a specialised <code>Map</code> implementation for enum keys that stores entries in enum-ordinal order and avoids the overhead of hashing; it is the ideal backing structure when the key type is a known, fixed enum.</li>
+<li><code>import java.util.List;</code> — brings <code>List</code> into scope for the constructor parameter type; using <code>List</code> (the interface) rather than <code>ArrayList</code> keeps the constructor flexible about which <code>List</code> implementation the caller provides.</li>
+<li><code>import java.util.function.Function;</code> — brings <code>Function</code> into scope; <code>Function.identity()</code> is used inside the <code>Collectors.toMap</code> call to map each service to itself as the map value.</li>
+<li><code>import java.util.stream.Collectors;</code> — brings <code>Collectors</code> into scope; provides the <code>toMap</code> factory method used to build the registry in one expression.</li>
+<li><em>(blank line)</em> — separator before class declaration.</li>
+<li><code>public class CrudFactory {</code> — declares the factory class as <code>public</code> so it can be instantiated from any package; <code>class</code> (not <code>interface</code>) because it holds state and contains logic; <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — separator before field declaration.</li>
+<li><code>private final EnumMap&lt;DBType, ICrudService&gt; crudByType;</code> — declares the backing registry as a <code>private</code> field so no external code can modify the map after construction; <code>final</code> makes the reference itself immutable (the variable can never be reassigned after the constructor sets it, making the factory thread-safe for reads after construction); <code>EnumMap&lt;DBType, ICrudService&gt;</code> types the map with enum keys and interface-typed values, hiding all concrete classes from the factory's internal representation.</li>
+<li><em>(blank line)</em> — separator before constructor.</li>
+<li><code>public CrudFactory(List&lt;? extends ICrudService&gt; services) {</code> — declares the only constructor; <code>public</code> so callers can instantiate it; <code>List&lt;? extends ICrudService&gt;</code> uses a lower-bounded wildcard that accepts a <code>List&lt;MongoCrudService&gt;</code>, <code>List&lt;ICrudService&gt;</code>, or any other <code>List</code> whose element type is a subtype of <code>ICrudService</code> — this matters when Spring or a DI container injects a <code>List&lt;ICrudService&gt;</code> whose runtime type is an <code>ArrayList&lt;ICrudService&gt;</code>; <code>{</code> opens the constructor body.</li>
+<li><code>this.crudByType = services.stream().collect(Collectors.toMap(ICrudService::dbType,</code> — begins a stream pipeline that converts the input list into the <code>EnumMap</code>; <code>services.stream()</code> creates a sequential stream over the list; <code>.collect(Collectors.toMap(...)</code> collects stream elements into a <code>Map</code>; <code>ICrudService::dbType</code> is a method reference used as the <em>key extractor</em>: for each service in the stream, it calls <code>dbType()</code> and uses the returned <code>DBType</code> constant as the map key; the line is broken here for readability, and the next line provides the remaining arguments.</li>
+<li><code>Function.identity(), (a, b) -&gt; b, () -&gt; new EnumMap&lt;&gt;(DBType.class)));</code> — provides the three remaining arguments to the four-argument <code>Collectors.toMap</code> overload; <code>Function.identity()</code> is the <em>value extractor</em> — it returns each service object itself as the map value; <code>(a, b) -&gt; b</code> is the <em>merge function</em> — if two services declare the same <code>DBType</code> (a misconfiguration), the second one (<code>b</code>) wins rather than the method throwing <code>IllegalStateException</code>; <code>() -&gt; new EnumMap&lt;&gt;(DBType.class)</code> is the <em>map factory</em> — it instructs the collector to use an <code>EnumMap</code> backed by <code>DBType</code>'s enum constants rather than a <code>HashMap</code>, giving O(1) lookups by ordinal; the three closing parentheses close <code>toMap(</code>, <code>collect(</code>, and the constructor call respectively; the semicolon terminates the assignment statement.</li>
+<li><code>}</code> — closes the constructor body.</li>
+<li><em>(blank line)</em> — separator before the lookup method.</li>
+<li><code>public ICrudService getCrudInstance(DBType dbType) {</code> — declares the factory's lookup method; <code>public</code> so any caller can use it; the parameter and return type are both interface-typed, meaning the method neither accepts nor exposes any concrete class; <code>{</code> opens the method body.</li>
+<li><code>return crudByType.get(dbType);</code> — delegates to <code>EnumMap.get</code>, which performs an O(1) lookup by enum ordinal and returns the <code>ICrudService</code> registered under that key, or <code>null</code> if no service was registered for it; returning the interface type means callers receive a polymorphic reference and never need to import or cast to any concrete class.</li>
+<li><code>}</code> — closes <code>getCrudInstance</code>.</li>
+<li><code>}</code> — closes the <code>CrudFactory</code> class body.</li>
+</ul>
+<hr />
+<h3 id="factorydesignpatternjava"><code>FactoryDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import java.util.Arrays;
+import com.realusecase.patterns.factory.CrudFactory;
+import com.realusecase.patterns.factory.DBType;
+import com.realusecase.patterns.factory.concret.MongoCrudService;
+import com.realusecase.patterns.factory.concret.Neo4jCrudService;
+import com.realusecase.patterns.factory.concret.PostgresCrudService;
+
+public class FactoryDesignPattern {
+
+    public static void main(String[] args) {
+        CrudFactory crudFactory = new CrudFactory(
+                Arrays.asList(new MongoCrudService(), new PostgresCrudService(), new Neo4jCrudService()));
+        System.out.println(crudFactory.getCrudInstance(DBType.MONGO).read(&quot;42&quot;));
+        System.out.println(crudFactory.getCrudInstance(DBType.NEO4J).read(&quot;7&quot;));
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — places the entry-point class in the parent <code>patterns</code> package, one level above the <code>factory</code> sub-package; this reflects the typical layering where the bootstrap/demo class sits above the feature packages it wires together.</li>
+<li><em>(blank line)</em> — separator before imports.</li>
+<li><code>import java.util.Arrays;</code> — brings <code>Arrays</code> into scope; used for <code>Arrays.asList(...)</code> to construct an immutable fixed-size list of services in one expression without having to declare and populate an <code>ArrayList</code> explicitly.</li>
+<li><code>import com.realusecase.patterns.factory.CrudFactory;</code> — brings the factory class into scope; this is the only factory-package class the client needs to reference by name.</li>
+<li><code>import com.realusecase.patterns.factory.DBType;</code> — brings the <code>DBType</code> enum into scope so that <code>DBType.MONGO</code> and <code>DBType.NEO4J</code> can be used as arguments to <code>getCrudInstance</code>.</li>
+<li><code>import com.realusecase.patterns.factory.concret.MongoCrudService;</code> — brings <code>MongoCrudService</code> into scope; this import (and the two below) is the <em>only</em> place in the client where a concrete class is named; after this one construction site, all further usage goes through <code>ICrudService</code>.</li>
+<li><code>import com.realusecase.patterns.factory.concret.Neo4jCrudService;</code> — brings <code>Neo4jCrudService</code> into scope for the same reason: it must be instantiated to populate the factory's registry.</li>
+<li><code>import com.realusecase.patterns.factory.concret.PostgresCrudService;</code> — brings <code>PostgresCrudService</code> into scope; the factory list needs all three concrete types at startup.</li>
+<li><em>(blank line)</em> — separator before the class declaration.</li>
+<li><code>public class FactoryDesignPattern {</code> — declares the demo/entry-point class; <code>public</code> is required for the JVM to invoke <code>main</code>; the class name mirrors the pattern being demonstrated; <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — separator before <code>main</code>.</li>
+<li><code>public static void main(String[] args) {</code> — declares the standard Java entry point; <code>public</code> so the JVM launcher can call it; <code>static</code> because no instance of <code>FactoryDesignPattern</code> is needed to run the program; <code>void</code> because entry points return nothing; <code>String[] args</code> receives any command-line arguments (unused here); <code>{</code> opens the method body.</li>
+<li><code>CrudFactory crudFactory = new CrudFactory(</code> — begins the factory instantiation; <code>CrudFactory</code> is the declared type (could equally be <code>var</code> in Java 10+, but this project targets Java 8); <code>crudFactory</code> is the local variable name; <code>new CrudFactory(</code> calls the single-argument constructor; the argument is spread across the next line.</li>
+<li><code>Arrays.asList(new MongoCrudService(), new PostgresCrudService(), new Neo4jCrudService()));</code> — constructs the fixed-size list that bootstraps the factory; <code>Arrays.asList(...)</code> wraps the three <code>new</code> expressions in a <code>List&lt;ICrudService&gt;</code>; <code>new MongoCrudService()</code> creates the MongoDB implementation; <code>new PostgresCrudService()</code> creates the PostgreSQL implementation; <code>new Neo4jCrudService()</code> creates the Neo4j implementation; the two closing parentheses close <code>Arrays.asList(</code> and <code>new CrudFactory(</code> respectively; the semicolon ends the statement; after this line the <code>EnumMap</code> inside the factory is fully populated and no concrete class is ever referenced again.</li>
+<li><code>System.out.println(crudFactory.getCrudInstance(DBType.MONGO).read("42"));</code> — chains three calls in one statement: <code>getCrudInstance(DBType.MONGO)</code> retrieves the <code>MongoCrudService</code> from the factory (typed as <code>ICrudService</code>); <code>.read("42")</code> calls the interface method, which dispatches to <code>MongoCrudService.read("42")</code> and returns <code>"mongo document 42"</code>; <code>System.out.println(...)</code> writes that string to standard output followed by a newline.</li>
+<li><code>System.out.println(crudFactory.getCrudInstance(DBType.NEO4J).read("7"));</code> — same chain for the Neo4j path: <code>getCrudInstance(DBType.NEO4J)</code> returns the <code>Neo4jCrudService</code>; <code>.read("7")</code> dispatches to <code>Neo4jCrudService.read("7")</code> and returns <code>"neo4j node 7"</code>; <code>System.out.println(...)</code> prints it followed by a newline; note that <code>PostgresCrudService</code> is registered in the factory but deliberately not exercised here, demonstrating that unused implementations sit dormant in the map without causing any errors.</li>
+<li><code>}</code> — closes the <code>main</code> method body.</li>
+<li><code>}</code> — closes the <code>FactoryDesignPattern</code> class body.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why the Factory pattern at all?</strong><br />
+Without a factory, every place in the codebase that needs a database service must either hardcode a <code>new MongoCrudService()</code> or carry an <code>if</code>/<code>switch</code> block on a database-type flag. Both approaches scatter construction logic across the codebase and require touching every call-site when a new database is added. The factory centralises that decision to one place.</p>
+<p><strong>Why is the factory driven by self-registration (<code>dbType()</code>) instead of an explicit switch?</strong><br />
+A traditional factory has a <code>switch (type) { case MONGO: return new Mongo... }</code> block inside itself. This means adding a fourth database (say, Cassandra) requires modifying the factory class — a violation of the Open/Closed principle. By having each implementation <em>declare its own key</em>, the factory's internal logic never needs to change: you add a new <code>CassandraCrudService implements ICrudService</code>, give it <code>return DBType.CASSANDRA</code> from <code>dbType()</code>, add <code>CASSANDRA</code> to the enum, and pass the new object in the constructor list. Nothing else changes.</p>
+<p><strong>Why <code>EnumMap</code> specifically?</strong><br />
+<code>HashMap&lt;DBType, ICrudService&gt;</code> would also work, but <code>EnumMap</code> is backed by an array indexed by the enum's ordinal value. This gives O(1) lookup with lower constant factor than hashing, zero hash-collision risk, and natural ordering by declaration sequence. For a map whose key set is permanently bounded by a known enum, <code>EnumMap</code> is the idiomatic choice.</p>
+<p><strong>Why <code>List&lt;? extends ICrudService&gt;</code> in the constructor rather than <code>List&lt;ICrudService&gt;</code>?</strong><br />
+Using the wildcard allows a Spring <code>ApplicationContext</code> to inject a <code>List&lt;ICrudService&gt;</code> (whose runtime generic might be specialised) without a cast. It is also a best-practice reading of the PECS rule: the constructor only <em>consumes</em> elements from the list (reads them to build the map), so <code>? extends T</code> is appropriate.</p>
+<p><strong>Why is <code>crudByType</code> declared <code>final</code>?</strong><br />
+<code>final</code> signals that once the constructor finishes, the field reference cannot be reassigned. Combined with the fact that the <code>EnumMap</code> itself is never exposed, this makes the factory effectively immutable and safe for concurrent reads without synchronisation — important in multi-threaded web servers.</p>
+<p><strong>Trade-offs:</strong><br />
+- The factory must receive <em>all</em> implementations at construction time; it cannot lazily load a new database adapter at runtime without reconstruction.<br />
+- <code>getCrudInstance</code> returns <code>null</code> for an unregistered <code>DBType</code>; production code should guard against this (throw <code>IllegalArgumentException</code> or use <code>Optional&lt;ICrudService&gt;</code>).<br />
+- The <code>(a, b) -&gt; b</code> merge function silently accepts duplicate registrations; in production a stricter merge function that throws on duplicates is safer.</p>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when <code>main()</code> runs)</h2>
+<ol>
+<li>The JVM locates <code>FactoryDesignPattern.main</code> and begins execution.</li>
+<li><code>new MongoCrudService()</code> is allocated on the heap. No constructor body is defined, so the default no-arg constructor runs, producing an object whose only significant characteristic is its class.</li>
+<li><code>new PostgresCrudService()</code> is allocated similarly.</li>
+<li><code>new Neo4jCrudService()</code> is allocated similarly.</li>
+<li><code>Arrays.asList(mongo, postgres, neo4j)</code> wraps the three references in a fixed-size <code>List</code> of three elements.</li>
+<li><code>new CrudFactory(list)</code> is called. Inside the constructor:<br />
+   a. <code>list.stream()</code> creates a stream over the three elements: <code>[MongoCrudService, PostgresCrudService, Neo4jCrudService]</code>.<br />
+   b. <code>Collectors.toMap(...)</code> processes each element:<ul>
+<li>For <code>MongoCrudService</code>: key = <code>MONGO</code>, value = the <code>MongoCrudService</code> instance.</li>
+<li>For <code>PostgresCrudService</code>: key = <code>POSTGRES</code>, value = the <code>PostgresCrudService</code> instance.</li>
+<li>For <code>Neo4jCrudService</code>: key = <code>NEO4J</code>, value = the <code>Neo4jCrudService</code> instance.<br />
+   c. The map factory <code>() -&gt; new EnumMap&lt;&gt;(DBType.class)</code> is called once to create the destination map.<br />
+   d. All three entries are placed into the <code>EnumMap</code>. The resulting map is: <code>{MONGO -&gt; MongoCrudService, POSTGRES -&gt; PostgresCrudService, NEO4J -&gt; Neo4jCrudService}</code>.<br />
+   e. <code>this.crudByType</code> is assigned the completed map.</li>
+</ul>
+</li>
+<li><code>crudFactory</code> now holds the fully populated factory.</li>
+<li><code>crudFactory.getCrudInstance(DBType.MONGO)</code> calls <code>crudByType.get(DBType.MONGO)</code>. The <code>EnumMap</code> uses <code>MONGO</code>'s ordinal (0) as the array index and returns the <code>MongoCrudService</code> reference, typed as <code>ICrudService</code>.</li>
+<li><code>.read("42")</code> calls <code>MongoCrudService.read("42")</code>, which evaluates <code>"mongo document " + "42"</code> and returns the <code>String</code> <code>"mongo document 42"</code>.</li>
+<li><code>System.out.println("mongo document 42")</code> writes <code>mongo document 42</code> followed by a newline to standard output.</li>
+<li><code>crudFactory.getCrudInstance(DBType.NEO4J)</code> calls <code>crudByType.get(DBType.NEO4J)</code>. <code>NEO4J</code>'s ordinal is 2; the <code>EnumMap</code> returns the <code>Neo4jCrudService</code> reference.</li>
+<li><code>.read("7")</code> calls <code>Neo4jCrudService.read("7")</code>, which evaluates <code>"neo4j node " + "7"</code> and returns <code>"neo4j node 7"</code>.</li>
+<li><code>System.out.println("neo4j node 7")</code> writes <code>neo4j node 7</code> followed by a newline.</li>
+<li><code>main</code> returns; the JVM exits with code 0.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>mongo document 42
+neo4j node 7
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># From the module root
+cd /home/gaian/Videos/Design-Pattern-RealUseCase/RealUseCase_Creational/RealUseCase_Factory_Design_Pattern
+
+# Compile
+mvn -o clean package -DskipTests
+
+# Run
+java -cp target/classes com.realusecase.patterns.FactoryDesignPattern
+</code></pre>
+<p>If running from the repository root with the full multi-module build:</p>
+<pre><code class="language-bash">cd /home/gaian/Videos/Design-Pattern-RealUseCase
+mvn -o clean package -DskipTests
+java -cp RealUseCase_Creational/RealUseCase_Factory_Design_Pattern/target/classes \
+     com.realusecase.patterns.FactoryDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ol>
+<li>
+<p><strong>Payment gateway routing</strong> — an e-commerce platform supports Stripe, PayPal, and Razorpay. A <code>PaymentFactory</code> is populated with <code>StripeGateway</code>, <code>PayPalGateway</code>, and <code>RazorpayGateway</code> services, each self-identifying with a <code>GatewayType</code> enum. The checkout service asks the factory for the right gateway by the user's selected provider, never importing a concrete class.</p>
+</li>
+<li>
+<p><strong>Notification channel dispatch</strong> — a notification service supports EMAIL, SMS, and PUSH channels. Each channel is an <code>INotificationSender</code> implementation. The factory resolves the correct sender at runtime based on the user's preference or the event severity without a single <code>if</code>/<code>switch</code> in the caller.</p>
+</li>
+<li>
+<p><strong>Storage backend abstraction</strong> — a file-processing pipeline can persist to S3, Azure Blob Storage, or a local filesystem. A <code>StorageFactory</code> returns the right <code>IStorageProvider</code> implementation based on the environment's configured <code>StorageBackend</code> enum.</p>
+</li>
+<li>
+<p><strong>Report renderer selection</strong> — a reporting module must export data as PDF, CSV, or Excel. A <code>RendererFactory</code> holds <code>PdfRenderer</code>, <code>CsvRenderer</code>, and <code>ExcelRenderer</code> behind an <code>IReportRenderer</code> interface and returns the right one based on the requested <code>OutputFormat</code>.</p>
+</li>
+<li>
+<p><strong>Protocol adapter selection</strong> — a data-ingestion microservice receives messages over REST, gRPC, and Kafka. A <code>ProtocolHandlerFactory</code> routes each incoming event to the correct <code>IProtocolHandler</code> based on a <code>ProtocoltType</code> enum, keeping the dispatcher free of concrete-class references.</p>
+</li>
+<li>
+<p><strong>Authentication strategy selection</strong> — an API gateway supports JWT, API-KEY, and OAUTH2 authentication. A <code>AuthStrategyFactory</code> maps each <code>AuthType</code> constant to its <code>IAuthStrategy</code> implementation, decoupling the gateway's filter chain from all concrete authentication logic.</p>
+</li>
+</ol>
+</body>
+</html>

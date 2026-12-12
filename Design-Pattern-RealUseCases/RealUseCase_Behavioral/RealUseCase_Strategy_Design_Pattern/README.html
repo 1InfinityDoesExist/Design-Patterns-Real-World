@@ -1,0 +1,342 @@
+<!doctype html><html><head><meta charset='utf-8'><style>body{font-family:'DejaVu Sans',Arial,sans-serif;font-size:11px;margin:32px 40px;color:#1a1a1a}
+h1{font-size:20px;border-bottom:2px solid #2c5c88;padding-bottom:6px;color:#2c5c88}
+h2{font-size:15px;color:#2c5c88;margin-top:22px;border-bottom:1px solid #ddd;padding-bottom:3px}
+h3{font-size:12.5px;color:#333;margin-top:16px}
+pre{background:#f6f8fa;border:1px solid #e1e4e8;border-radius:4px;padding:8px 10px;font-size:9.5px;white-space:pre-wrap}
+code{font-family:'DejaVu Sans Mono',monospace;background:#f0f2f4;padding:1px 3px;border-radius:2px;font-size:9.5px}
+pre code{background:none;padding:0}
+table{border-collapse:collapse;margin:10px 0}th,td{border:1px solid #ccc;padding:4px 8px;font-size:10px}
+th{background:#eef2f6}blockquote{border-left:3px solid #2c5c88;margin-left:0;padding-left:12px;color:#444}</style></head><body><h1>Strategy Design Pattern (Behavioral)</h1>
+<p>Swap algorithms — or query-clause builders — at runtime by storing each one as a first-class object behind a common interface, held by a real Context that delegates to it.</p>
+<hr />
+<h2>Intent</h2>
+<p>The Strategy pattern defines a family of algorithms, encapsulates each one as its own class, and makes them interchangeable. A <strong>Context</strong> object holds a reference to whichever strategy is currently assigned and delegates the varying work to it through the strategy's interface. The context never knows which concrete strategy it holds — it only knows the interface — so the algorithm can be swapped at runtime (via a setter or a new constructor call) without changing the context's code, and new algorithms can be added by writing a new class, not by editing existing ones.</p>
+<p>This module models a <strong>query-criteria builder</strong> — the kind of component that sits inside an ORM, a rule engine, or a search API. Given a field name, a comparison "verb" (equals, greater-than, less-than, membership), and a value, it must produce a clause string (<code>age = 18</code>, <code>age &gt; 18</code>, …). The comparison logic is exactly the part of the system that Strategy is designed to isolate: each comparison is captured as its own class implementing a shared interface, and a <code>CriteriaFilterContext</code> holds and swaps between them.</p>
+<hr />
+<h2>How it mirrors production code</h2>
+<p>Spring Data MongoDB's real <code>Criteria</code> API (<code>where("age").is(18)</code>, <code>.gt(18)</code>, <code>.lt(18)</code>, <code>.in(list)</code>) is the direct inspiration for the <code>Criteria</code> class in this module — the method names <code>is</code>/<code>gt</code>/<code>lt</code>/<code>in</code> deliberately match that convention. In a production query-builder, the <em>choice</em> of comparison to apply — equals, greater-than, less-than, membership — is exactly the kind of decision that benefits from Strategy: a search API, an ORM's <code>Specification</code> layer, or an Elasticsearch <code>QueryBuilder</code> dispatcher all need to turn an incoming operator (from a URL query parameter, a JSON filter payload, or a rule-engine condition) into the correct clause-building behavior, selected and possibly re-selected as different parts of a filter chain are evaluated. Modeling that selection as a <code>ComparisonStrategy</code> reference held by a <code>CriteriaFilterContext</code> — rather than a giant <code>switch</code> — means adding a new comparison (<code>NOT_EQUAL</code>, <code>BETWEEN</code>, <code>LIKE</code>) is a matter of writing one new class; nothing that already works has to be touched or re-tested.</p>
+<hr />
+<h2>How the pattern works</h2>
+<table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Strategy interface</strong></td>
+<td><code>ComparisonStrategy</code> — declares the one operation every concrete comparison must provide: <code>apply(Criteria, Object)</code>.</td>
+</tr>
+<tr>
+<td><strong>Concrete strategies</strong></td>
+<td><code>EqualToComparisonStrategy</code>, <code>GreaterThanComparisonStrategy</code>, <code>LessThanComparisonStrategy</code>, <code>InComparisonStrategy</code> — one named class per comparison operator, each delegating to the matching <code>Criteria</code> builder method.</td>
+</tr>
+<tr>
+<td><strong>Context</strong></td>
+<td><code>CriteriaFilterContext</code> — holds a <code>ComparisonStrategy</code> field, accepts one through its constructor, exposes a setter to swap it at runtime, and delegates <code>filter(...)</code> calls to whichever strategy it currently holds.</td>
+</tr>
+<tr>
+<td><strong>Data carrier</strong></td>
+<td><code>Criteria</code> — holds the field name and the clause string being built; exposes fluent builder methods that the strategies call.</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>UML class diagram (ASCII)</h2>
+<pre><code>              &lt;&lt;interface&gt;&gt; ComparisonStrategy
+              +--------------------------------+
+              | +apply(criteria, value)        |
+              |   : Criteria                   |
+              +----------------^----------------+
+                                | implements
+      +--------------+----------+----------+--------------+
+      |              |                     |               |
++-----+--------+ +---+-------------+ +-----+-----------+ +-+----------------+
+|EqualTo       | |GreaterThan      | |LessThan          | |In                |
+|ComparisonStr.| |ComparisonStr.   | |ComparisonStrategy| |ComparisonStrategy|
++--------------+ +-----------------+ +------------------+ +------------------+
+ apply()          apply()             apply()               apply()
+ → criteria.is()   → criteria.gt()     → criteria.lt()        → criteria.in()
+
+                                ^
+                                | holds (1) — swappable at runtime
+                                |
+              +-----------------------------------+
+              |        CriteriaFilterContext       |
+              |-------------------------------------|
+              | -comparisonStrategy: ComparisonStr. |
+              |-------------------------------------|
+              | +CriteriaFilterContext(strategy)    |
+              | +setComparisonStrategy(strategy)    |
+              | +filter(criteria, value): Criteria  |
+              +-----------------------------------+
+                                |  delegates to comparisonStrategy.apply(...)
+                                v
+                     +-------------------+
+                     |     Criteria      |
+                     |-------------------|
+                     | -field : String   |
+                     | -clause: String   |
+                     |-------------------|
+                     | +is(value)        |
+                     | +gt(value)        |
+                     | +lt(value)        |
+                     | +in(value)        |
+                     | +toString()       |
+                     +-------------------+
+
+           StrategyDesignPattern (main entry point / client)
+           constructs a CriteriaFilterContext, calls filter(...),
+           then swaps the strategy with setComparisonStrategy(...)
+</code></pre>
+<hr />
+<h2>The players</h2>
+<ul>
+<li><strong><code>ComparisonStrategy</code></strong> — The Strategy interface. Declares <code>apply(Criteria criteria, Object value) : Criteria</code>, the single operation every comparison must implement. This is the abstraction the context depends on; it never depends on a concrete strategy class.</li>
+<li><strong><code>EqualToComparisonStrategy</code> / <code>GreaterThanComparisonStrategy</code> / <code>LessThanComparisonStrategy</code> / <code>InComparisonStrategy</code></strong> — Four named concrete strategy classes living in <code>strategy/concrete</code>, one per comparison operator. Each is a small, independently-instantiable object whose entire job is to call the matching <code>Criteria</code> builder method.</li>
+<li><strong><code>CriteriaFilterContext</code></strong> — The Context. It is the object that genuinely <em>holds</em> a <code>ComparisonStrategy</code> reference in a field, receives one via its constructor, exposes <code>setComparisonStrategy(...)</code> to reassign that reference at runtime, and delegates all real work (<code>filter(...)</code>) to whatever strategy it is currently holding. This is the piece the previous design was missing entirely.</li>
+<li><strong><code>Criteria</code></strong> — Unchanged from the previous design. The mutable data object passed to every strategy. It holds the field name and accumulates the rendered clause string through fluent builder methods (<code>is</code>, <code>gt</code>, <code>lt</code>, <code>in</code>) that mirror Spring Data MongoDB's real <code>Criteria</code> API. The strategies call those methods rather than producing strings themselves.</li>
+<li><strong><code>StrategyDesignPattern</code></strong> — The entry point (<code>main</code>). It demonstrates the pattern by constructing a <code>CriteriaFilterContext</code> with one strategy, calling <code>filter(...)</code>, then reassigning the context's strategy at runtime with <code>setComparisonStrategy(...)</code> and calling <code>filter(...)</code> again — proving the same context object produces different behavior depending on which strategy it currently holds.</li>
+</ul>
+<hr />
+<h2>Code walkthrough — every line explained</h2>
+<h3><code>ComparisonStrategy.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.strategy;
+
+public interface ComparisonStrategy {
+
+    Criteria apply(Criteria criteria, Object value);
+
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.strategy;</code> — Declares that this type belongs to the <code>com.realusecase.patterns.strategy</code> package, the same package that holds <code>Criteria</code> and <code>CriteriaFilterContext</code> — the three types that together form the reusable pattern machinery, as opposed to the concrete strategies (which live one level deeper, in <code>strategy.concrete</code>) and the client (which lives one level up, in <code>patterns</code>).</li>
+<li><em>(blank line)</em> — Separator between the package declaration and the type declaration, per Java convention.</li>
+<li><code>public interface ComparisonStrategy {</code> — Declares a <code>public</code> interface named <code>ComparisonStrategy</code>. This <strong>is the Strategy interface</strong> of the pattern: it names the one behavior every comparison operator must supply, and it is the only type <code>CriteriaFilterContext</code> is coupled to. Using an interface (not an abstract class) is deliberate — there is no shared state or shared implementation between comparisons, only a shared contract, so an interface is the minimal, correct abstraction.</li>
+<li><code>Criteria apply(Criteria criteria, Object value);</code> — Declares the single abstract method every concrete strategy must implement. It takes the <code>Criteria</code> object to mutate and the <code>value</code> to compare against, and returns a <code>Criteria</code> (the same, mutated instance) so that callers can chain or immediately print the result. There is no <code>public</code>/<code>abstract</code> modifier because interface methods are implicitly <code>public abstract</code> — writing them out would be redundant.</li>
+<li><code>}</code> — Closes the interface body.</li>
+</ul>
+<hr />
+<h3><code>strategy/concrete/EqualToComparisonStrategy.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.strategy.concrete;
+
+import com.realusecase.patterns.strategy.ComparisonStrategy;
+import com.realusecase.patterns.strategy.Criteria;
+
+public class EqualToComparisonStrategy implements ComparisonStrategy {
+
+    @Override
+    public Criteria apply(Criteria criteria, Object value) {
+        return criteria.is(value);
+    }
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.strategy.concrete;</code> — Places all four concrete strategies in their own sub-package, one level under <code>strategy</code>. Separating "the contract and its data carrier" (<code>strategy</code>) from "the interchangeable implementations of that contract" (<code>strategy.concrete</code>) is a common Java convention (mirrored by the GoF sibling module's <code>strategy.concreteStrategy</code> package) that keeps the abstraction and its implementations easy to tell apart at a glance.</li>
+<li><code>import com.realusecase.patterns.strategy.ComparisonStrategy;</code> — Brings the Strategy interface into scope from the parent package so this class can <code>implements</code> it.</li>
+<li><code>import com.realusecase.patterns.strategy.Criteria;</code> — Brings <code>Criteria</code> into scope so it can appear as a parameter and return type.</li>
+<li><em>(blank line)</em> — Separator.</li>
+<li><code>public class EqualToComparisonStrategy implements ComparisonStrategy {</code> — Declares a <code>public</code> concrete class that <code>implements ComparisonStrategy</code>. This <strong>is one concrete Strategy</strong> — a named, independently instantiable object representing the "equals" comparison. Unlike the old design's anonymous lambda, this class has its own identity: it can be referenced by type, checked with <code>instanceof</code>, subclassed, unit-tested in isolation, or serialized as configuration (e.g., <code>"EQUAL" -&gt; EqualToComparisonStrategy.class</code>) without ever touching <code>CriteriaFilterContext</code>.</li>
+<li><code>@Override</code> — Signals that the following method implements a method declared in the interface. The compiler verifies the signature matches exactly, catching typos immediately.</li>
+<li><code>public Criteria apply(Criteria criteria, Object value) {</code> — Implements the interface method. <code>public</code> is required because interface methods cannot be implemented with weaker visibility.</li>
+<li><code>return criteria.is(value);</code> — The entire algorithm: delegate straight to <code>Criteria.is(value)</code>, which sets the clause to <code>"&lt;field&gt; = &lt;value&gt;"</code> and returns the same, now-mutated <code>Criteria</code> instance. This one line is functionally identical to the old design's <code>(criteria, value) -&gt; criteria.is(value)</code> lambda — the difference is that it now lives inside a real class with a name, not an anonymous function stored as a map value.</li>
+<li><code>}</code> — Closes the <code>apply</code> method body.</li>
+<li><code>}</code> — Closes the class body.</li>
+</ul>
+<p><code>GreaterThanComparisonStrategy</code>, <code>LessThanComparisonStrategy</code>, and <code>InComparisonStrategy</code> are byte-for-byte the same shape — only the class name and the single delegated call differ:</p>
+<pre><code class="language-java">public class GreaterThanComparisonStrategy implements ComparisonStrategy {
+    @Override
+    public Criteria apply(Criteria criteria, Object value) {
+        return criteria.gt(value);
+    }
+}
+</code></pre>
+<pre><code class="language-java">public class LessThanComparisonStrategy implements ComparisonStrategy {
+    @Override
+    public Criteria apply(Criteria criteria, Object value) {
+        return criteria.lt(value);
+    }
+}
+</code></pre>
+<pre><code class="language-java">public class InComparisonStrategy implements ComparisonStrategy {
+    @Override
+    public Criteria apply(Criteria criteria, Object value) {
+        return criteria.in(value);
+    }
+}
+</code></pre>
+<ul>
+<li><code>GreaterThanComparisonStrategy.apply</code> delegates to <code>criteria.gt(value)</code>, producing a clause like <code>"age &gt; 18"</code>.</li>
+<li><code>LessThanComparisonStrategy.apply</code> delegates to <code>criteria.lt(value)</code>, producing a clause like <code>"age &lt; 18"</code>.</li>
+<li><code>InComparisonStrategy.apply</code> delegates to <code>criteria.in(value)</code>, producing a clause like <code>"age in [18, 21]"</code>.</li>
+<li>All four classes exist as real, complete, independently-usable strategies even though the demo in <code>StrategyDesignPattern.main</code> only exercises two of them (<code>EqualToComparisonStrategy</code> and <code>GreaterThanComparisonStrategy</code>) — exactly as <code>Criteria</code> already exposed all four builder methods (<code>is</code>, <code>gt</code>, <code>lt</code>, <code>in</code>) before this rewrite, and exactly as a production filter engine would register handlers for every operator it supports even if a given request only uses one or two of them.</li>
+</ul>
+<hr />
+<h3><code>CriteriaFilterContext.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.strategy;
+
+public class CriteriaFilterContext {
+
+    private ComparisonStrategy comparisonStrategy;
+
+    public CriteriaFilterContext(ComparisonStrategy comparisonStrategy) {
+        this.comparisonStrategy = comparisonStrategy;
+    }
+
+    public void setComparisonStrategy(ComparisonStrategy comparisonStrategy) {
+        this.comparisonStrategy = comparisonStrategy;
+    }
+
+    public Criteria filter(Criteria criteria, Object value) {
+        return comparisonStrategy.apply(criteria, value);
+    }
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.strategy;</code> — Places the Context in the same package as <code>ComparisonStrategy</code> and <code>Criteria</code> — the three types that together form the reusable pattern machinery.</li>
+<li><em>(blank line)</em> — Separator.</li>
+<li><code>public class CriteriaFilterContext {</code> — Declares the <strong>Context</strong> class. This is the piece that was completely absent from the previous design: a real object that owns a reference to a <code>ComparisonStrategy</code> and can have that reference swapped out from under it at runtime. It is named <code>CriteriaFilterContext</code> (not just <code>Context</code>) to keep the domain framing explicit — this context filters criteria — and it structurally mirrors the GoF sibling module's <code>Calculator</code> class field-for-field and method-for-method.</li>
+<li><em>(blank line)</em> — Separator before the field.</li>
+<li><code>private ComparisonStrategy comparisonStrategy;</code> — Declares the <strong>one field that makes this a genuine Strategy-pattern Context</strong>: a <code>private</code> reference typed as the <em>interface</em>, not any concrete class. Because the field's declared type is <code>ComparisonStrategy</code>, the context can hold <em>any</em> of the four concrete strategies (or any future one) without ever being recompiled or even knowing they exist. This is the structural feature the old <code>OperatorHandlers</code> static utility class entirely lacked — it had no instance, and therefore no instance field, to hold a swappable reference in.</li>
+<li><em>(blank line)</em> — Separator.</li>
+<li><code>public CriteriaFilterContext(ComparisonStrategy comparisonStrategy) {</code> — Declares a constructor that takes an initial strategy. This lets a caller wire up the context with a starting behavior at construction time — e.g., <code>new CriteriaFilterContext(new EqualToComparisonStrategy())</code>.</li>
+<li><code>this.comparisonStrategy = comparisonStrategy;</code> — Stores the constructor argument into the instance field. <code>this.</code> disambiguates the field from the parameter of the same name.</li>
+<li><code>}</code> — Closes the constructor body.</li>
+<li><em>(blank line)</em> — Separator.</li>
+<li><code>public void setComparisonStrategy(ComparisonStrategy comparisonStrategy) {</code> — Declares the setter that lets a caller <strong>reassign the strategy on an already-constructed context</strong>. This is the method that makes "runtime swapping" concrete and observable: calling it changes what the <em>next</em> call to <code>filter(...)</code> does, without creating a new context and without touching <code>Criteria</code>.</li>
+<li><code>this.comparisonStrategy = comparisonStrategy;</code> — Overwrites the field with the new reference. The old strategy object is simply dropped (eligible for garbage collection if nothing else references it); the context now delegates to the new one.</li>
+<li><code>}</code> — Closes the setter body.</li>
+<li><em>(blank line)</em> — Separator.</li>
+<li><code>public Criteria filter(Criteria criteria, Object value) {</code> — Declares the Context's one piece of real behavior — the method a client actually calls to get work done. Its name, <code>filter</code>, matches the domain framing (building a filter/criteria clause) rather than a generic name like <code>execute</code>, keeping the class self-documenting.</li>
+<li><code>return comparisonStrategy.apply(criteria, value);</code> — <strong>This is the delegation that makes Strategy a real pattern rather than a lookup table.</strong> The context calls <code>apply</code> on whatever object <code>comparisonStrategy</code> currently references. Because <code>comparisonStrategy</code> is declared as the interface type, this call is resolved via dynamic dispatch at runtime: the JVM looks at the <em>actual</em> object currently assigned to the field — <code>EqualToComparisonStrategy</code>, <code>GreaterThanComparisonStrategy</code>, or any other implementer — and invokes that class's <code>apply</code> override. The context's source code never changes, yet its behavior changes completely depending on what was last passed to the constructor or <code>setComparisonStrategy</code>.</li>
+<li><code>}</code> — Closes the <code>filter</code> method body.</li>
+<li><code>}</code> — Closes the <code>CriteriaFilterContext</code> class body.</li>
+</ul>
+<hr />
+<h3><code>StrategyDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.strategy.Criteria;
+import com.realusecase.patterns.strategy.CriteriaFilterContext;
+import com.realusecase.patterns.strategy.concrete.EqualToComparisonStrategy;
+import com.realusecase.patterns.strategy.concrete.GreaterThanComparisonStrategy;
+
+public class StrategyDesignPattern {
+
+    public static void main(String[] args) {
+        CriteriaFilterContext context = new CriteriaFilterContext(new EqualToComparisonStrategy());
+        System.out.println(context.filter(new Criteria(&quot;age&quot;), 18));
+
+        context.setComparisonStrategy(new GreaterThanComparisonStrategy());
+        System.out.println(context.filter(new Criteria(&quot;age&quot;), 18));
+    }
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — Places the entry-point class in the parent package, one level above <code>strategy</code>, keeping the demo driver separate from the pattern implementation.</li>
+<li><em>(blank line)</em> — Separator.</li>
+<li><code>import com.realusecase.patterns.strategy.Criteria;</code> — Brings <code>Criteria</code> into scope so <code>new Criteria("age")</code> compiles.</li>
+<li><code>import com.realusecase.patterns.strategy.CriteriaFilterContext;</code> — Brings the Context class into scope.</li>
+<li><code>import com.realusecase.patterns.strategy.concrete.EqualToComparisonStrategy;</code> — Brings the first concrete strategy the client uses into scope. Note the deeper package path (<code>strategy.concrete</code>) compared to the old design's flat <code>strategy</code> package — the client now explicitly imports named strategy <em>classes</em>, not an enum constant.</li>
+<li><code>import com.realusecase.patterns.strategy.concrete.GreaterThanComparisonStrategy;</code> — Brings the second concrete strategy into scope.</li>
+<li><em>(blank line)</em> — Separator.</li>
+<li><code>public class StrategyDesignPattern {</code> — Declares the public top-level class; Java requires the file name to match, so this lives in <code>StrategyDesignPattern.java</code>. This class is purely the client/driver — it does not participate in the Strategy structure itself.</li>
+<li><em>(blank line)</em> — Separator.</li>
+<li><code>public static void main(String[] args) {</code> — The JVM entry point: <code>public</code> so the launcher can call it, <code>static</code> so no instance is needed, <code>void</code> because nothing is returned, <code>String[] args</code> for unused command-line arguments.</li>
+<li><code>CriteriaFilterContext context = new CriteriaFilterContext(new EqualToComparisonStrategy());</code> — Constructs a <strong>new</strong> <code>EqualToComparisonStrategy</code> object (the concrete strategy) and immediately passes it into a <strong>new</strong> <code>CriteriaFilterContext</code>. After this line, <code>context.comparisonStrategy</code> (internally) references that <code>EqualToComparisonStrategy</code> instance. This is the client choosing which algorithm the context starts with — mirroring exactly how the GoF sibling's <code>main</code> constructs <code>new Calculator(new AdditionOperationStrategy())</code>.</li>
+<li><code>System.out.println(context.filter(new Criteria("age"), 18));</code> — Constructs a fresh <code>Criteria("age")</code> (field = <code>"age"</code>, clause = <code>"age"</code>), then calls <code>context.filter(criteria, 18)</code>. Inside <code>filter</code>, <code>comparisonStrategy.apply(criteria, 18)</code> dispatches to <code>EqualToComparisonStrategy.apply</code>, which calls <code>criteria.is(18)</code>, setting the clause to <code>"age = 18"</code> and returning the same <code>Criteria</code> object. <code>println</code> calls <code>Criteria.toString()</code>, printing <code>age = 18</code>.</li>
+<li><em>(blank line)</em> — Separator between the two demonstration blocks.</li>
+<li><code>context.setComparisonStrategy(new GreaterThanComparisonStrategy());</code> — <strong>This is the line that proves the pattern is genuinely dynamic.</strong> The <em>same</em> <code>context</code> object — not a new one — has its internal <code>comparisonStrategy</code> field reassigned to a freshly constructed <code>GreaterThanComparisonStrategy</code>. No other state on <code>context</code> changes.</li>
+<li><code>System.out.println(context.filter(new Criteria("age"), 18));</code> — A fresh <code>Criteria("age")</code> is constructed again, and <code>context.filter(...)</code> is called again on the <em>same</em> context object as before. This time, <code>comparisonStrategy.apply(criteria, 18)</code> dispatches to <code>GreaterThanComparisonStrategy.apply</code>, which calls <code>criteria.gt(18)</code>, setting the clause to <code>"age &gt; 18"</code>. <code>println</code> prints <code>age &gt; 18</code>. The fact that calling the exact same method (<code>context.filter(...)</code>) on the exact same object now produces different behavior — solely because of the intervening <code>setComparisonStrategy</code> call — is the observable proof that this is genuine Strategy, not a disguised static dispatch table.</li>
+<li><code>}</code> — Closes the <code>main</code> method body.</li>
+<li><code>}</code> — Closes the <code>StrategyDesignPattern</code> class body.</li>
+</ul>
+<hr />
+<h2>Why these design decisions</h2>
+<h3>Why was this rewritten at all? What was wrong with the enum + <code>EnumMap</code>-of-lambdas design?</h3>
+<p>The previous design (<code>ComparisonOperator</code> enum + <code>OperatorHandlers</code> static utility holding an <code>EnumMap&lt;ComparisonOperator, BiFunction&lt;...&gt;&gt;</code>) produced the right <em>output</em>, but it was not structurally the Strategy pattern — it was a <strong>static dispatch table / registry</strong>, closer in shape to a keyed Factory than to GoF Strategy. The tell is this: nowhere in that design did any object <strong>hold a reference to a strategy as a field and delegate to it through dynamic dispatch</strong>. Instead, the client passed an enum key and a value into a static method (<code>OperatorHandlers.apply(operator, criteria, value)</code>), which did a map lookup and invoked whatever <code>BiFunction</code> it found. There was no Context — no object whose <em>identity</em> carried "which algorithm am I currently configured with," and therefore nothing that could have its behavior swapped out from under it at runtime the way <code>Calculator.setOperationStrategy(...)</code> or this module's <code>CriteriaFilterContext.setComparisonStrategy(...)</code> can. The "strategies" themselves were anonymous lambdas with no independent identity — they could not be referenced by type, subclassed, unit-tested by name, or handed around as first-class objects distinct from their registration in the map.</p>
+<p>This rewrite introduces <code>ComparisonStrategy</code> (a real interface) with four named implementing classes, and <code>CriteriaFilterContext</code> (a real Context) that stores a <code>ComparisonStrategy</code> reference in an instance field, accepts one via constructor, and exposes a setter to reassign it. This is now structurally identical — field for field, method for method — to the canonical GoF form and to this repository's own GO4 sibling module's <code>Calculator</code> (which holds an <code>OperationStrategy</code> field with a <code>setOperationStrategy()</code> setter, delegating to <code>AdditionOperationStrategy</code>, <code>SubtractionOperationStrategy</code>, <code>MultiplicationOperationStrategy</code>, and <code>DivisionOperationStrategy</code>). The comparison-operator domain framing is preserved exactly — this is still a query/filter-criteria builder — only the <em>mechanism</em> selecting the comparison behavior changed, from a static map lookup to a genuine object holding a swappable polymorphic reference.</p>
+<h3>Why an interface (<code>ComparisonStrategy</code>) instead of the JDK's <code>BiFunction</code>?</h3>
+<p>The old design used <code>BiFunction&lt;Criteria, Object, Criteria&gt;</code> specifically because there was no Context to depend on a custom type — a bag of lambdas in a map doesn't need a named contract, it just needs a callable shape. Once a real Context exists, it needs something to declare its field's type as, and that type should be domain-meaningful: <code>ComparisonStrategy</code> documents intent (<code>context.filter</code> obviously delegates to <em>a comparison strategy</em>) in a way <code>BiFunction&lt;Criteria, Object, Criteria&gt;</code> cannot. A custom interface also gives every concrete strategy an actual runtime type, which is what enables <code>instanceof</code> checks, meaningful stack traces, named unit tests (<code>EqualToComparisonStrategyTest</code>), and future extension (a strategy could grow additional methods, like <code>supports(operator)</code>, without changing its functional shape).</p>
+<h3>Why four separate classes instead of one class with a <code>switch</code>, or lambdas assigned to fields?</h3>
+<p>Four small classes is the direct GoF form: each concrete strategy is independently instantiable, independently testable, and independently extensible (a <code>BetweenComparisonStrategy</code> added later is a new file, not an edit to an existing one — Open/Closed by construction). Lambdas stored in <code>CriteriaFilterContext</code>'s constructor calls would still work at the call site, but they would forfeit the same things the old lambdas-in-a-map forfeited: no class name to reference, subclass, or log; and — more importantly for this rewrite's goal — using named classes is what makes the parallel to the GO4 sibling's <code>AdditionOperationStrategy</code>-style concrete classes exact, rather than approximate.</p>
+<h3>Why does <code>CriteriaFilterContext</code> take a strategy in its constructor <em>and</em> expose a setter, instead of just one or the other?</h3>
+<p>Both exist because both are genuine, independent needs of a Context in this pattern: the constructor lets a caller fully construct a ready-to-use context in one expression (no context ever exists in an invalid, strategy-less state); the setter is what makes runtime swapping possible on an object that already exists and may have already been used. Together they mirror the GoF sibling's <code>Calculator(OperationStrategy)</code> constructor plus <code>setOperationStrategy(OperationStrategy)</code> setter exactly. A context with only a constructor (no setter) would be immutable with respect to its strategy, which would make it impossible to demonstrate — or use — the "swap the algorithm without touching the client's other state" benefit that is Strategy's whole point.</p>
+<h3>Why does <code>Criteria</code> stay exactly as it was?</h3>
+<p><code>Criteria</code> was never the problem — it is a fine, small, fluent builder/data object that a strategy mutates, and it was correctly noted in the original module design as not part of the fidelity issue. Its method names <code>is</code>/<code>gt</code>/<code>lt</code>/<code>in</code> are intentionally <em>not</em> renamed to something more verbose like <code>equalTo</code>/<code>greaterThan</code> — they deliberately mirror Spring Data MongoDB's actual <code>Criteria</code> API (<code>where("field").is(value)</code>, <code>.gt(value)</code>, <code>.lt(value)</code>, <code>.in(values)</code>), which is the real-world API this module is modeling. Changing them would break that intentional parallel for no benefit.</p>
+<h3>Trade-offs</h3>
+<table>
+<thead>
+<tr>
+<th>Pro</th>
+<th>Con</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Genuine GoF structure: a real Context field holds and swaps a polymorphic reference</td>
+<td>More files than the single-file registry (five small files instead of one)</td>
+</tr>
+<tr>
+<td>Each strategy is an independently testable, independently named class</td>
+<td>Slightly more ceremony to add a trivial one-line comparison than adding one <code>put(...)</code> call was</td>
+</tr>
+<tr>
+<td>Adding a new comparison (<code>NOT_EQUAL</code>, <code>BETWEEN</code>, <code>LIKE</code>) requires zero edits to existing files — just a new class</td>
+<td>No compiler-enforced guarantee that "every comparison has a strategy," unlike the old <code>EnumMap</code> which was at least keyed on an exhaustive enum (mitigated in production by a registry/factory layered on top if dynamic operator lookup by name is still needed)</td>
+</tr>
+<tr>
+<td>Runtime swapping is explicit and observable (<code>setComparisonStrategy</code>) rather than implicit in a lookup key passed per call</td>
+<td>Client code must know which concrete class to <code>new</code> up, rather than passing a lightweight enum value (again, a thin factory/registry can sit in front of this Context if operator-by-name selection is still needed — that registry would now build genuine Strategy objects rather than being mistaken for the pattern itself)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>Execution flow (step-by-step trace of what happens when <code>main()</code> runs)</h2>
+<ol>
+<li>The JVM loads <code>StrategyDesignPattern</code> and finds <code>main</code>.</li>
+<li><strong>Line 1</strong>: <code>new EqualToComparisonStrategy()</code> constructs a concrete strategy object. <code>new CriteriaFilterContext(...)</code> constructs a Context, running its constructor, which sets <code>this.comparisonStrategy</code> to that <code>EqualToComparisonStrategy</code> instance. The result is assigned to the local variable <code>context</code>.</li>
+<li><strong>Line 2</strong>: <code>new Criteria("age")</code> constructs a criteria object — <code>field = "age"</code>, <code>clause = "age"</code>.</li>
+<li><code>context.filter(criteria, 18)</code> is called. Inside <code>filter</code>, <code>comparisonStrategy.apply(criteria, 18)</code> executes. Dynamic dispatch resolves <code>comparisonStrategy</code>'s runtime type to <code>EqualToComparisonStrategy</code>, so <code>EqualToComparisonStrategy.apply</code> runs.</li>
+<li>Inside <code>apply</code>, <code>criteria.is(18)</code> executes: <code>this.clause = "age" + " = " + 18</code> → <code>"age = 18"</code>; <code>is</code> returns <code>this</code> (the same <code>Criteria</code> instance).</li>
+<li><code>apply</code> returns that <code>Criteria</code>. <code>filter</code> returns it unchanged.</li>
+<li><code>System.out.println(...)</code> calls <code>Criteria.toString()</code>, which returns <code>"age = 18"</code>. The JVM prints <code>age = 18</code> followed by a newline.</li>
+<li><strong>Line 3</strong>: <code>context.setComparisonStrategy(new GreaterThanComparisonStrategy())</code> constructs a new concrete strategy and reassigns <code>context</code>'s internal <code>comparisonStrategy</code> field to it. The <code>context</code> object itself is not replaced — only its field's value changes.</li>
+<li><strong>Line 4</strong>: a fresh <code>new Criteria("age")</code> is constructed — <code>field = "age"</code>, <code>clause = "age"</code>.</li>
+<li><code>context.filter(criteria, 18)</code> is called again, on the same <code>context</code> object. This time <code>comparisonStrategy</code>'s runtime type is <code>GreaterThanComparisonStrategy</code>, so <code>GreaterThanComparisonStrategy.apply</code> runs.</li>
+<li>Inside <code>apply</code>, <code>criteria.gt(18)</code> executes: <code>this.clause = "age" + " &gt; " + 18</code> → <code>"age &gt; 18"</code>; <code>gt</code> returns <code>this</code>.</li>
+<li><code>apply</code> returns that <code>Criteria</code>. <code>filter</code> returns it unchanged.</li>
+<li><code>System.out.println(...)</code> calls <code>toString()</code>, returning <code>"age &gt; 18"</code>. The JVM prints <code>age &gt; 18</code> followed by a newline.</li>
+<li><code>main</code> returns; the JVM exits.</li>
+</ol>
+<hr />
+<h2>Expected output</h2>
+<p>Captured verbatim from a real run (<code>mvn -o clean compile</code> then running <code>StrategyDesignPattern</code>):</p>
+<pre><code>age = 18
+age &gt; 18
+</code></pre>
+<p>This is byte-for-byte identical to the previous (non-genuine-Strategy) design's output — the rewrite changes <em>how</em> the comparison is selected and dispatched, not <em>what</em> gets printed.</p>
+<hr />
+<h2>How to run</h2>
+<pre><code class="language-bash"># From the module root directory
+cd /home/gaian/Videos/Design-Pattern-RealUseCase/RealUseCase_Behavioral/RealUseCase_Strategy_Design_Pattern
+
+# Build (offline, once the parent reactor and dependencies are cached)
+JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64 mvn -o clean compile
+
+# Run (classes land in target/classes)
+JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64 java -cp target/classes com.realusecase.patterns.StrategyDesignPattern
+</code></pre>
+<p>Drop <code>-o</code> on a first build if the parent reactor and dependencies are not yet in your local Maven cache.</p>
+<hr />
+<h2>How it mirrors production code</h2>
+<p>This module is a scaled-down stand-in for the comparison-dispatch layer inside a real query/filter-criteria builder:</p>
+<ul>
+<li><strong>Spring Data MongoDB's <code>Criteria</code></strong> — <code>Criteria.where("age").is(18)</code>, <code>.gt(18)</code>, <code>.lt(18)</code>, <code>.in(list)</code> is the literal API this module's <code>Criteria</code> class mirrors. In a generic filter endpoint (e.g., a REST API accepting <code>{ "field": "age", "op": "GT", "value": 18 }</code>), something has to turn the incoming <code>"GT"</code> into a call to <code>.gt(...)</code> — that "something" is exactly the role <code>CriteriaFilterContext</code> plus a concrete <code>ComparisonStrategy</code> play here.</li>
+<li><strong>JPA / Hibernate <code>Specification&lt;T&gt;</code></strong> — Spring Data JPA's <code>Specification</code> composes <code>Predicate</code>-building lambdas selected per query condition; a <code>CriteriaFilterContext</code>-style wrapper around named strategy classes is a more explicit, more testable version of the same idea when the set of supported operators is fixed and needs to be independently unit-tested per operator.</li>
+<li><strong>Elasticsearch <code>QueryBuilder</code> dispatch</strong> — building a <code>TermQueryBuilder</code>, <code>RangeQueryBuilder</code>, or <code>MatchQueryBuilder</code> from a generic filter DSL requires exactly this kind of "pick the right builder behavior for this operator" decision, commonly implemented as one strategy class per query type behind a shared builder interface.</li>
+<li><strong>Rule engines / dynamic filter chains</strong> — a business-rules engine that evaluates conditions like <code>age &gt; 18 AND status = "active"</code> typically resolves each condition's operator to a strategy object once, then re-evaluates that same strategy against many records; a Context that can hold and swap a strategy (rather than re-resolving from a map on every single evaluation) is closer to how such engines are actually built for performance — the operator is resolved once per condition node, not once per record.</li>
+</ul>
+<p>The core lesson this rewrite demonstrates: a dispatch table that maps keys to functions is a useful and legitimate pattern in its own right (closer to Factory/Registry), but it is a <em>different</em> pattern from Strategy. Strategy specifically requires an object — the Context — whose behavior is determined by a polymorphic reference it holds and can have reassigned. <code>CriteriaFilterContext</code> is that object.</p></body></html>

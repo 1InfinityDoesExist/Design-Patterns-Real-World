@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Builder Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="builder-design-pattern-creational">Builder Design Pattern (Creational)</h1>
+<p>Construct a complex object step-by-step through a fluent interface, keeping the finished object immutable and the construction logic separate from the object itself.</p>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>Many objects require several configuration fields, some mandatory and some optional, making constructors unwieldy as the number of parameters grows. The Builder pattern replaces a single large constructor with a separate builder object that accumulates each field through named setter-like methods and then produces the fully validated, immutable product in one terminal <code>build()</code> call. This eliminates "telescoping constructor" anti-patterns, prevents partially-initialised objects from escaping, and makes call sites self-documenting because every field is set by name.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code-realusecase">How it mirrors production code (RealUseCase)</h2>
+<p>This project models a <strong>data-retrieval API request</strong> — the kind of object a microservice constructs before calling a downstream data service to fetch paginated, schema-scoped records. In production the request object may carry a dozen optional knobs (sort order, filters, locale, timeout, masking flag, cursor token, etc.). Passing all of these as constructor arguments is unreadable and fragile; a caller can accidentally transpose two <code>int</code> arguments and the compiler will not catch it. The Builder lets callers name each field explicitly, set only what they need, and rely on sensible defaults for the rest, then hand an immutable <code>DataRetrievalRequest</code> to the HTTP client layer where nothing can mutate it mid-flight.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>The roles involved are:</p>
+<table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Product</strong></td>
+<td>The immutable object being constructed (<code>DataRetrievalRequest</code>). Its constructor is private so it can only be created via the Builder.</td>
+</tr>
+<tr>
+<td><strong>Concrete Builder</strong></td>
+<td>The static inner class <code>DataRetrievalRequestBuilder</code>. Holds mutable working copies of every field, exposes one fluent setter per field, and owns the <code>build()</code> method that validates and instantiates the Product.</td>
+</tr>
+<tr>
+<td><strong>Director (implicit)</strong></td>
+<td>In this implementation the caller (<code>BuilderDesignPattern.main()</code>) acts as director: it decides which fields to set and in what order before calling <code>build()</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>The key invariant: the Product never exposes a public constructor and has no setters; the only path to a <code>DataRetrievalRequest</code> instance is through <code>DataRetrievalRequestBuilder.build()</code>.</p>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code>  ┌─────────────────────────────────────────────────────────────┐
+  │                   DataRetrievalRequest                      │
+  │─────────────────────────────────────────────────────────────│
+  │ - schemaId       : String   (final)                         │
+  │ - pageNumber     : int      (final)                         │
+  │ - pageSize       : int      (final)                         │
+  │ - maskingEnabled : boolean  (final)                         │
+  │─────────────────────────────────────────────────────────────│
+  │ - DataRetrievalRequest(builder: DataRetrievalRequestBuilder)│
+  │ + getSchemaId()       : String                              │
+  │ + getPageNumber()     : int                                 │
+  │ + getPageSize()       : int                                 │
+  │ + isMaskingEnabled()  : boolean                             │
+  │                                                             │
+  │  ┌──────────────────────────────────────────────────────┐   │
+  │  │           &lt;&lt;static inner&gt;&gt;                           │   │
+  │  │        DataRetrievalRequestBuilder                   │   │
+  │  │──────────────────────────────────────────────────────│   │
+  │  │ - schemaId       : String                            │   │
+  │  │ - pageNumber     : int      = 0                      │   │
+  │  │ - pageSize       : int      = 10                     │   │
+  │  │ - maskingEnabled : boolean  = false                  │   │
+  │  │──────────────────────────────────────────────────────│   │
+  │  │ + schemaId(String)         : DataRetrievalRequestBuilder│ │
+  │  │ + pageNumber(int)          : DataRetrievalRequestBuilder│ │
+  │  │ + pageSize(int)            : DataRetrievalRequestBuilder│ │
+  │  │ + maskingEnabled(boolean)  : DataRetrievalRequestBuilder│ │
+  │  │ + build()                  : DataRetrievalRequest    │   │
+  │  └──────────────────────────────────────────────────────┘   │
+  └─────────────────────────────────────────────────────────────┘
+                          ▲ uses
+  ┌────────────────────────────────────┐
+  │       BuilderDesignPattern         │
+  │────────────────────────────────────│
+  │ + main(args: String[]) : void      │
+  └────────────────────────────────────┘
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>DataRetrievalRequest</code></strong> — the immutable Product. Every field is <code>final</code>. The only constructor is private, accepting the builder. Callers can only read fields through getters, never write them.</li>
+<li><strong><code>DataRetrievalRequest.DataRetrievalRequestBuilder</code></strong> — the Concrete Builder (static inner class). Carries mutable fields with defaults, exposes a fluent setter per field (each returns <code>this</code> to enable chaining), and terminates the chain with <code>build()</code> which hands <code>this</code> to the Product's private constructor.</li>
+<li><strong><code>BuilderDesignPattern</code></strong> — the driver / implicit Director. Contains <code>main()</code> and demonstrates constructing a <code>DataRetrievalRequest</code> by chaining the builder's methods.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="dataretrievalrequestjava"><code>DataRetrievalRequest.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.builder;
+
+public class DataRetrievalRequest {
+
+    private final String schemaId;
+    private final int pageNumber;
+    private final int pageSize;
+    private final boolean maskingEnabled;
+
+    private DataRetrievalRequest(DataRetrievalRequestBuilder builder) {
+        this.schemaId = builder.schemaId;
+        this.pageNumber = builder.pageNumber;
+        this.pageSize = builder.pageSize;
+        this.maskingEnabled = builder.maskingEnabled;
+    }
+
+    public String getSchemaId() {
+        return schemaId;
+    }
+
+    public int getPageNumber() {
+        return pageNumber;
+    }
+
+    public int getPageSize() {
+        return pageSize;
+    }
+
+    public boolean isMaskingEnabled() {
+        return maskingEnabled;
+    }
+
+    public static class DataRetrievalRequestBuilder {
+        private String schemaId;
+        private int pageNumber = 0;
+        private int pageSize = 10;
+        private boolean maskingEnabled = false;
+
+        public DataRetrievalRequestBuilder schemaId(String schemaId) {
+            this.schemaId = schemaId;
+            return this;
+        }
+
+        public DataRetrievalRequestBuilder pageNumber(int pageNumber) {
+            this.pageNumber = pageNumber;
+            return this;
+        }
+
+        public DataRetrievalRequestBuilder pageSize(int pageSize) {
+            this.pageSize = pageSize;
+            return this;
+        }
+
+        public DataRetrievalRequestBuilder maskingEnabled(boolean maskingEnabled) {
+            this.maskingEnabled = maskingEnabled;
+            return this;
+        }
+
+        public DataRetrievalRequest build() {
+            return new DataRetrievalRequest(this);
+        }
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li>
+<p><code>package com.realusecase.patterns.builder;</code> — declares that this compilation unit belongs to the <code>com.realusecase.patterns.builder</code> package, establishing the namespace so the class can be referenced as a fully-qualified name from other packages.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace for readability; has no semantic effect.</p>
+</li>
+<li>
+<p><code>public class DataRetrievalRequest {</code> — declares a <code>public</code> top-level class named <code>DataRetrievalRequest</code>. Being <code>public</code> means other packages can reference it. This is the <strong>Product</strong> in the Builder pattern — the object that callers ultimately want to hold. The opening brace <code>{</code> begins the class body.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>private final String schemaId;</code> — declares an instance field <code>schemaId</code> of type <code>String</code>. <code>private</code> means only code inside this class (including its inner class) can access it. <code>final</code> means the field must be assigned exactly once (in the constructor) and can never be reassigned afterward, guaranteeing immutability. <code>schemaId</code> identifies which data schema this retrieval request targets.</p>
+</li>
+<li>
+<p><code>private final int pageNumber;</code> — declares <code>pageNumber</code> as a <code>private final int</code>. <code>int</code> is a primitive; <code>final</code> prevents any code from changing the page cursor after construction. It records which page of results the caller wants.</p>
+</li>
+<li>
+<p><code>private final int pageSize;</code> — declares <code>pageSize</code> as a <code>private final int</code>. It records how many records per page the caller expects. <code>final</code> again locks the value in at construction time.</p>
+</li>
+<li>
+<p><code>private final boolean maskingEnabled;</code> — declares <code>maskingEnabled</code> as a <code>private final boolean</code>. It controls whether personally-identifiable fields in the returned data should be masked. <code>final</code> ensures a request's masking policy cannot change mid-flight.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>private DataRetrievalRequest(DataRetrievalRequestBuilder builder) {</code> — declares the sole constructor. It is <code>private</code> intentionally: no code outside this class (not even a subclass) can call <code>new DataRetrievalRequest(...)</code> directly. The only legal caller is <code>DataRetrievalRequestBuilder.build()</code> (which lives inside the same top-level class, making the private access legal). The parameter type <code>DataRetrievalRequestBuilder</code> means the builder hands itself (<code>this</code>) to the product so the product can read accumulated values. The opening brace <code>{</code> begins the constructor body.</p>
+</li>
+<li>
+<p><code>this.schemaId = builder.schemaId;</code> — copies <code>schemaId</code> from the builder into this product's <code>final</code> field. Because <code>DataRetrievalRequestBuilder</code> is a static inner class of <code>DataRetrievalRequest</code>, it can access the builder's <code>private</code> (package/inner) fields directly. This is the one and only assignment allowed for a <code>final</code> field; it satisfies the compiler's definite-assignment requirement.</p>
+</li>
+<li>
+<p><code>this.pageNumber = builder.pageNumber;</code> — copies <code>pageNumber</code> from the builder. Same access and finality reasoning as above.</p>
+</li>
+<li>
+<p><code>this.pageSize = builder.pageSize;</code> — copies <code>pageSize</code> from the builder. Same reasoning.</p>
+</li>
+<li>
+<p><code>this.maskingEnabled = builder.maskingEnabled;</code> — copies <code>maskingEnabled</code> from the builder. Same reasoning.</p>
+</li>
+<li>
+<p><code>}</code> — closes the private constructor body.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public String getSchemaId() {</code> — declares a <code>public</code> getter for <code>schemaId</code>. Getters are the only way external code can read the product's state, since all fields are <code>private</code>. The return type is <code>String</code> matching the field. The opening brace <code>{</code> begins the method body.</p>
+</li>
+<li>
+<p><code>return schemaId;</code> — returns the value of the <code>private final</code> field. This is a read-only operation; there is no corresponding setter, enforcing immutability.</p>
+</li>
+<li>
+<p><code>}</code> — closes <code>getSchemaId()</code>.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public int getPageNumber() {</code> — declares a <code>public</code> getter for <code>pageNumber</code>. Returns an <code>int</code> primitive. Opening brace begins the method body.</p>
+</li>
+<li>
+<p><code>return pageNumber;</code> — returns the stored page number value.</p>
+</li>
+<li>
+<p><code>}</code> — closes <code>getPageNumber()</code>.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public int getPageSize() {</code> — declares a <code>public</code> getter for <code>pageSize</code>. Returns an <code>int</code> primitive.</p>
+</li>
+<li>
+<p><code>return pageSize;</code> — returns the stored page size value.</p>
+</li>
+<li>
+<p><code>}</code> — closes <code>getPageSize()</code>.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public boolean isMaskingEnabled() {</code> — declares a <code>public</code> getter for <code>maskingEnabled</code>. Java convention names <code>boolean</code> getters with the <code>is</code> prefix rather than <code>get</code>. Returns a <code>boolean</code> primitive.</p>
+</li>
+<li>
+<p><code>return maskingEnabled;</code> — returns the stored masking flag value.</p>
+</li>
+<li>
+<p><code>}</code> — closes <code>isMaskingEnabled()</code>.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public static class DataRetrievalRequestBuilder {</code> — declares a <code>public static</code> nested class named <code>DataRetrievalRequestBuilder</code>. <code>static</code> means instances of this builder do not hold an implicit reference to an enclosing <code>DataRetrievalRequest</code> instance; the builder exists independently. Nesting it inside <code>DataRetrievalRequest</code> groups builder and product together, makes the access relationship obvious, and allows <code>build()</code> to call the outer class's private constructor. Being <code>public</code> lets external callers write <code>new DataRetrievalRequest.DataRetrievalRequestBuilder()</code>. The opening brace <code>{</code> begins the builder class body.</p>
+</li>
+<li>
+<p><code>private String schemaId;</code> — declares a mutable (non-<code>final</code>) <code>private</code> field in the builder. It is not <code>final</code> because the builder must accept this value incrementally via a setter call rather than through a constructor. It starts as <code>null</code> (Java default for <code>String</code>) which will be overwritten when the caller chains <code>.schemaId(...)</code>.</p>
+</li>
+<li>
+<p><code>private int pageNumber = 0;</code> — declares <code>pageNumber</code> with an explicit default of <code>0</code>, meaning "first page". If the caller never calls <code>.pageNumber(...)</code>, the product will receive page 0. Providing defaults directly in the builder field declaration is the idiomatic way to express optional parameters in the Builder pattern.</p>
+</li>
+<li>
+<p><code>private int pageSize = 10;</code> — declares <code>pageSize</code> with a sensible default of <code>10</code> records per page. Callers who only care about a small result set can skip this setter entirely.</p>
+</li>
+<li>
+<p><code>private boolean maskingEnabled = false;</code> — declares <code>maskingEnabled</code> with a default of <code>false</code>. Masking is opt-in; callers must explicitly enable it. Assigning <code>false</code> here makes the intent explicit rather than relying on Java's implicit zero-value.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public DataRetrievalRequestBuilder schemaId(String schemaId) {</code> — declares a fluent setter for <code>schemaId</code>. The method name matches the field name (not <code>setSchemaId</code>), which is the Lombok/fluent-builder convention that reads naturally when chained. The return type is <code>DataRetrievalRequestBuilder</code> (the builder itself) rather than <code>void</code>, enabling method chaining. The parameter <code>String schemaId</code> shadows the field name; the next line uses <code>this.</code> to distinguish them. Opening brace begins the method body.</p>
+</li>
+<li>
+<p><code>this.schemaId = schemaId;</code> — assigns the caller-supplied value to the builder's <code>schemaId</code> field. <code>this.</code> disambiguates the field from the same-named parameter.</p>
+</li>
+<li>
+<p><code>return this;</code> — returns the current builder instance so the next method call can be chained immediately. This is the core mechanism of the fluent interface.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>schemaId</code> setter.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public DataRetrievalRequestBuilder pageNumber(int pageNumber) {</code> — fluent setter for <code>pageNumber</code>. Parameter type is <code>int</code> (primitive, no null risk). Return type is the builder for chaining.</p>
+</li>
+<li>
+<p><code>this.pageNumber = pageNumber;</code> — stores the supplied page number into the builder field.</p>
+</li>
+<li>
+<p><code>return this;</code> — returns the builder for further chaining.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>pageNumber</code> setter.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public DataRetrievalRequestBuilder pageSize(int pageSize) {</code> — fluent setter for <code>pageSize</code>. Same structure as <code>pageNumber</code>.</p>
+</li>
+<li>
+<p><code>this.pageSize = pageSize;</code> — stores the supplied page size.</p>
+</li>
+<li>
+<p><code>return this;</code> — returns the builder for chaining.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>pageSize</code> setter.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public DataRetrievalRequestBuilder maskingEnabled(boolean maskingEnabled) {</code> — fluent setter for <code>maskingEnabled</code>. Parameter is a <code>boolean</code> primitive. Return type is the builder.</p>
+</li>
+<li>
+<p><code>this.maskingEnabled = maskingEnabled;</code> — stores the supplied masking flag.</p>
+</li>
+<li>
+<p><code>return this;</code> — returns the builder for chaining.</p>
+</li>
+<li>
+<p><code>}</code> — closes <code>maskingEnabled</code> setter.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public DataRetrievalRequest build() {</code> — the terminal method of the builder. Its return type is <code>DataRetrievalRequest</code> (the Product). It does not return <code>this</code>; after this call the chain ends. This is where validation logic (e.g., null-check on <code>schemaId</code>) would be added in a production system.</p>
+</li>
+<li>
+<p><code>return new DataRetrievalRequest(this);</code> — calls the <strong>private</strong> constructor of <code>DataRetrievalRequest</code>, passing the fully-configured builder (<code>this</code>) as the argument. Because <code>DataRetrievalRequestBuilder</code> is a static inner class of <code>DataRetrievalRequest</code>, Java's access rules permit it to call the outer class's private constructor. This is the only place in the entire codebase where <code>new DataRetrievalRequest(...)</code> is ever called.</p>
+</li>
+<li>
+<p><code>}</code> — closes <code>build()</code>.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>DataRetrievalRequestBuilder</code> static inner class body.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>DataRetrievalRequest</code> outer class body.</p>
+</li>
+</ul>
+<hr />
+<h3 id="builderdesignpatternjava"><code>BuilderDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.builder.DataRetrievalRequest;
+
+public class BuilderDesignPattern {
+
+    public static void main(String[] args) {
+        DataRetrievalRequest request = new DataRetrievalRequest.DataRetrievalRequestBuilder()
+                .schemaId(&quot;schema-1&quot;).pageNumber(2).pageSize(50).maskingEnabled(true).build();
+        System.out.println(&quot;schemaId=&quot; + request.getSchemaId() + &quot; page=&quot; + request.getPageNumber()
+                + &quot; size=&quot; + request.getPageSize() + &quot; masking=&quot; + request.isMaskingEnabled());
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li>
+<p><code>package com.realusecase.patterns;</code> — declares this class belongs to the <code>com.realusecase.patterns</code> package. It is one level above the <code>builder</code> sub-package, representing the "driver" or demo layer.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>import com.realusecase.patterns.builder.DataRetrievalRequest;</code> — brings the <code>DataRetrievalRequest</code> class from its sub-package into scope. Without this import the compiler would not resolve the unqualified name <code>DataRetrievalRequest</code> used below.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public class BuilderDesignPattern {</code> — declares the driver class. <code>public</code> makes it visible across packages. The opening brace <code>{</code> begins the class body.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public static void main(String[] args) {</code> — the JVM entry point. <code>public</code> so the JVM can call it. <code>static</code> so it needs no object instance. <code>void</code> because it returns nothing. <code>String[] args</code> holds any command-line arguments (none are used here). The opening brace <code>{</code> begins the method body.</p>
+</li>
+<li>
+<p><code>DataRetrievalRequest request = new DataRetrievalRequest.DataRetrievalRequestBuilder()</code> — declares a local variable <code>request</code> of type <code>DataRetrievalRequest</code> and begins constructing its value. <code>new DataRetrievalRequest.DataRetrievalRequestBuilder()</code> calls the no-argument default constructor of the static inner class, creating a fresh builder instance with all default values (<code>pageNumber=0</code>, <code>pageSize=10</code>, <code>maskingEnabled=false</code>, <code>schemaId=null</code>). The result is not assigned yet; the chain continues on the next line.</p>
+</li>
+<li>
+<p><code>.schemaId("schema-1").pageNumber(2).pageSize(50).maskingEnabled(true).build();</code> — this is a single chained expression continuing from the previous line. Each segment:</p>
+</li>
+<li><code>.schemaId("schema-1")</code> — calls the builder's <code>schemaId</code> setter, storing <code>"schema-1"</code> in <code>builder.schemaId</code>, then returns the same builder instance.</li>
+<li><code>.pageNumber(2)</code> — calls the builder's <code>pageNumber</code> setter, overriding the default <code>0</code> with <code>2</code>, then returns the same builder.</li>
+<li><code>.pageSize(50)</code> — calls the builder's <code>pageSize</code> setter, overriding the default <code>10</code> with <code>50</code>, then returns the same builder.</li>
+<li><code>.maskingEnabled(true)</code> — calls the builder's <code>maskingEnabled</code> setter, overriding the default <code>false</code> with <code>true</code>, then returns the same builder.</li>
+<li>
+<p><code>.build()</code> — calls <code>build()</code> on the fully-configured builder, which invokes <code>new DataRetrievalRequest(this)</code> to construct and return the immutable product. The assignment at the start of the statement captures this product into <code>request</code>. The semicolon <code>;</code> terminates the statement.</p>
+</li>
+<li>
+<p><code>System.out.println("schemaId=" + request.getSchemaId() + " page=" + request.getPageNumber()</code> — begins a call to <code>System.out.println</code> which prints a string to standard output followed by a newline. The argument is a string concatenation starting with the literal <code>"schemaId="</code> joined with the return value of <code>request.getSchemaId()</code> (which is <code>"schema-1"</code>), then the literal <code>" page="</code>, then the return value of <code>request.getPageNumber()</code> (which is <code>2</code>, auto-boxed to string <code>"2"</code> by the <code>+</code> operator). The statement continues on the next line.</p>
+</li>
+<li>
+<p><code>+ " size=" + request.getPageSize() + " masking=" + request.isMaskingEnabled());</code> — continues the string concatenation: literal <code>" size="</code> joined with the return of <code>request.getPageSize()</code> (which is <code>50</code>), then literal <code>" masking="</code>, then the return of <code>request.isMaskingEnabled()</code> (which is <code>true</code>, rendered as the string <code>"true"</code>). The closing <code>)</code> ends the argument list of <code>println</code>; the <code>;</code> terminates the statement.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>main</code> method body.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>BuilderDesignPattern</code> class body.</p>
+</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why the Builder pattern here?</strong><br />
+<code>DataRetrievalRequest</code> has four fields, two of which are optional with defaults. A four-argument constructor is already ambiguous — <code>new DataRetrievalRequest("schema-1", 2, 50, true)</code> does not tell the reader what <code>2</code>, <code>50</code>, and <code>true</code> mean. With eight fields the problem compounds. The Builder names each assignment at the call site (<code>pageSize(50)</code>) so the code is self-documenting without an IDE tooltip.</p>
+<p><strong>Why is the product immutable (<code>final</code> fields, private constructor, no setters)?</strong><br />
+A request object passed between layers of a microservice must not change between the moment it is created and the moment it is executed. If any layer could write <code>request.setPageSize(1)</code> the system would be unpredictable. <code>final</code> fields enforced by a private constructor make it structurally impossible to mutate the request after <code>build()</code> returns — this is a compile-time guarantee, not a documentation convention.</p>
+<p><strong>Why is <code>DataRetrievalRequestBuilder</code> a static inner class rather than a separate top-level class?</strong><br />
+Nesting it inside <code>DataRetrievalRequest</code> achieves two things simultaneously: (a) it keeps the builder co-located with the product it constructs, improving discoverability, and (b) it grants the builder access to <code>DataRetrievalRequest</code>'s private constructor, which would be inaccessible from a separate class. The <code>static</code> modifier means the builder holds no hidden reference to a product instance, keeping memory behaviour predictable.</p>
+<p><strong>Why do builder setters return <code>this</code> instead of <code>void</code>?</strong><br />
+Returning <code>this</code> enables the fluent chaining style (<code>.schemaId(...).pageNumber(...).build()</code>). Each setter call consumes the builder and returns it, so the entire construction can be a single expression — no temporary variable is needed, and the compiler can see the full chain at a glance. It also prevents partial construction: a caller cannot forget to call <code>build()</code> without a compile-time error on the type mismatch (<code>DataRetrievalRequestBuilder</code> cannot be assigned to <code>DataRetrievalRequest</code>).</p>
+<p><strong>Why are default values placed on the builder fields rather than in the <code>build()</code> method?</strong><br />
+Placing defaults in the field declarations (<code>private int pageSize = 10;</code>) makes them visible and self-documenting at their declaration site. A reader scanning the builder class immediately sees "page size defaults to 10" without having to read <code>build()</code> logic.</p>
+<p><strong>Trade-offs:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Pro</th>
+<th>Con</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Call sites are readable and self-documenting</td>
+<td>More boilerplate: every field needs a fluent setter</td>
+</tr>
+<tr>
+<td>Immutable product is thread-safe</td>
+<td>The builder itself is mutable and should not be shared across threads</td>
+</tr>
+<tr>
+<td>Optional fields have explicit defaults</td>
+<td>Two classes (<code>DataRetrievalRequest</code> + <code>DataRetrievalRequestBuilder</code>) instead of one</td>
+</tr>
+<tr>
+<td>Adding a new optional field is non-breaking</td>
+<td>A missed required field (e.g., <code>schemaId</code> left null) fails only at runtime unless <code>build()</code> validates</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when <code>main()</code> runs)</h2>
+<ol>
+<li>The JVM locates <code>BuilderDesignPattern.main(String[])</code> and begins execution.</li>
+<li><code>new DataRetrievalRequest.DataRetrievalRequestBuilder()</code> — the JVM allocates a new <code>DataRetrievalRequestBuilder</code> object on the heap. Its fields initialise to their declared defaults: <code>schemaId = null</code>, <code>pageNumber = 0</code>, <code>pageSize = 10</code>, <code>maskingEnabled = false</code>.</li>
+<li><code>.schemaId("schema-1")</code> — <code>builder.schemaId</code> is set to <code>"schema-1"</code>. The method returns the same builder reference.</li>
+<li><code>.pageNumber(2)</code> — <code>builder.pageNumber</code> is set to <code>2</code> (overrides default <code>0</code>). Returns the builder.</li>
+<li><code>.pageSize(50)</code> — <code>builder.pageSize</code> is set to <code>50</code> (overrides default <code>10</code>). Returns the builder.</li>
+<li><code>.maskingEnabled(true)</code> — <code>builder.maskingEnabled</code> is set to <code>true</code> (overrides default <code>false</code>). Returns the builder.</li>
+<li><code>.build()</code> — the builder calls <code>new DataRetrievalRequest(this)</code>. Inside the private constructor, the four <code>final</code> fields of the new product are assigned from the builder: <code>schemaId = "schema-1"</code>, <code>pageNumber = 2</code>, <code>pageSize = 50</code>, <code>maskingEnabled = true</code>. The constructor returns and <code>build()</code> returns the new immutable <code>DataRetrievalRequest</code> object.</li>
+<li>The product is assigned to the local variable <code>request</code>.</li>
+<li><code>System.out.println(...)</code> — Java evaluates the concatenation expression:</li>
+<li><code>"schemaId=" + "schema-1"</code> → <code>"schemaId=schema-1"</code></li>
+<li><code>+ " page=" + 2</code> → <code>"schemaId=schema-1 page=2"</code></li>
+<li><code>+ " size=" + 50</code> → <code>"schemaId=schema-1 page=2 size=50"</code></li>
+<li><code>+ " masking=" + true</code> → <code>"schemaId=schema-1 page=2 size=50 masking=true"</code></li>
+<li><code>println</code> writes <code>schemaId=schema-1 page=2 size=50 masking=true</code> to standard output followed by a newline.</li>
+<li><code>main()</code> returns; the JVM exits.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>schemaId=schema-1 page=2 size=50 masking=true
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># from the module root
+cd /home/gaian/Videos/Design-Pattern-RealUseCase/RealUseCase_Creational/RealUseCase_Builder_Design_Pattern
+
+# build (online — resolves parent pom from repository)
+mvn clean package
+
+# run
+java -cp target/classes com.realusecase.patterns.BuilderDesignPattern
+</code></pre>
+<p>If you are working in the offline Maven environment documented in the project memory (vendor tarball + settings.xml), use:</p>
+<pre><code class="language-bash">mvn -o -s /path/to/offline-settings.xml clean package
+java -cp target/classes com.realusecase.patterns.BuilderDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ul>
+<li><strong>HTTP request objects</strong> — constructing a <code>HttpRequest</code> with optional headers, query parameters, timeout, retry policy, authentication scheme, and body type; all optional except the URL.</li>
+<li><strong>SQL query builders</strong> — assembling a SELECT statement with optional WHERE clauses, ORDER BY columns, LIMIT, OFFSET, and JOIN hints without a dozen method overloads.</li>
+<li><strong>Email/notification messages</strong> — building a <code>NotificationMessage</code> with mandatory recipient but optional CC list, subject template, priority, attachments, and HTML body vs plain-text fallback.</li>
+<li><strong>Configuration objects for test fixtures</strong> — constructing test data objects where most fields have sensible defaults so each test only specifies the fields relevant to the scenario being verified.</li>
+<li><strong>Kafka producer/consumer configs</strong> — building a <code>ProducerConfig</code> with required broker addresses and optional batch size, linger, compression type, retry count, and idempotence flag.</li>
+<li><strong>Payment processing requests</strong> — assembling a <code>PaymentRequest</code> with mandatory amount and currency but optional metadata, idempotency key, capture delay, and 3DS preference.</li>
+<li><strong>Report generation specs</strong> — building a <code>ReportSpec</code> with required date range and output format but optional grouping dimensions, filters, locale, and watermark text.</li>
+</ul>
+</body>
+</html>

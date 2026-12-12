@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Visitor Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="visitor-design-pattern-behavioral">Visitor Design Pattern (Behavioral)</h1>
+<p>Translate a single filter model into multiple query dialects — SQL WHERE clause or MongoDB query document — without modifying the filter data classes.</p>
+<h2 id="intent">Intent</h2>
+<p>The Visitor pattern separates an algorithm from the object structure it operates on. Instead of embedding every possible operation into the data classes themselves, you define separate "visitor" classes that know how to process each element type. This lets you add brand-new operations (new query languages, new serialisation formats) without touching the existing data model at all.</p>
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>In any real data platform, you maintain one canonical in-memory filter model (e.g. the JSON body of a REST request) and need to emit that filter in multiple backend dialects: SQL for relational stores, a BSON document for MongoDB, Elasticsearch DSL JSON, Lucene query strings, and so on. Without the Visitor pattern every <code>Condition</code> and <code>Filter</code> class would grow a <code>toSql()</code>, <code>toMongo()</code>, <code>toElastic()</code> method; adding a new backend would mean modifying every data class. With Visitor each new backend is an isolated class that reads from the data model but never writes to it.</p>
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>There are two independent hierarchies:</p>
+<p><strong>Element hierarchy</strong> (the data model — what is being visited):<br />
+- <code>Condition</code> — one atomic predicate: a field name, a comparison operator, and a value.<br />
+- <code>Filter</code> — a compound predicate: a list of <code>Condition</code> objects combined with a logical operator (AND / OR).</p>
+<p><strong>Visitor hierarchy</strong> (the algorithms — what visits the data):<br />
+- <code>AbstractFilterVisitor&lt;T&gt;</code> — generic abstract base; owns the traversal loop and enforces that every concrete visitor implements per-condition translation and combination.<br />
+- <code>SqlWhereVisitor</code> — produces a <code>String</code> in SQL WHERE syntax.<br />
+- <code>MongoFilterVisitor</code> — produces a <code>Map&lt;String, Object&gt;</code> in MongoDB query-document syntax.</p>
+<p>The visitor controls its own traversal: <code>visit(Filter)</code> iterates over all conditions, calls <code>visitCondition()</code> on each, collects the results, then calls <code>combine()</code> to fold them under the logical operator.</p>
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code> ┌──────────────────────────────────────────────┐
+ │           AbstractFilterVisitor&lt;T&gt;           │
+ │──────────────────────────────────────────────│
+ │ + visit(Filter) : T                          │
+ │ # visitCondition(Condition) : T   «abstract» │
+ │ # combine(String, List&lt;T&gt;) : T    «abstract» │
+ └──────────────────────┬───────────────────────┘
+                        │ extends
+          ┌─────────────┴─────────────┐
+          │                           │
+ ┌────────┴────────┐         ┌────────┴────────────────────┐
+ │ SqlWhereVisitor │         │    MongoFilterVisitor        │
+ │  &lt;String&gt;       │         │  &lt;Map&lt;String,Object&gt;&gt;        │
+ │─────────────────│         │──────────────────────────────│
+ │ visitCondition  │         │ visitCondition               │
+ │ combine         │         │ combine                      │
+ └─────────────────┘         └──────────────────────────────┘
+
+ ┌──────────────────────────┐        ┌──────────────────────────┐
+ │          Filter          │ uses   │        Condition         │
+ │──────────────────────────│◄───────│──────────────────────────│
+ │ - logicalOperator:String │  1..*  │ - field    : String      │
+ │ - conditions:List&lt;Cond.&gt; │        │ - operator : String      │
+ │ + getLogicalOperator()   │        │ - value    : String      │
+ │ + getConditions()        │        │ + getField()             │
+ └──────────────────────────┘        │ + getOperator()          │
+                                     │ + getValue()             │
+                                     └──────────────────────────┘
+</code></pre>
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>Condition</code></strong> — The smallest element; holds exactly one triple (field, operator, value). It is a pure data holder with no behaviour.</li>
+<li><strong><code>Filter</code></strong> — The composite element; aggregates one or more <code>Condition</code> objects under a logical operator. Also a pure data holder.</li>
+<li><strong><code>AbstractFilterVisitor&lt;T&gt;</code></strong> — The abstract visitor. Fixes the traversal algorithm in the concrete <code>visit()</code> method and mandates that subclasses supply <code>visitCondition()</code> and <code>combine()</code>. The generic type <code>T</code> is the output type each visitor produces.</li>
+<li><strong><code>SqlWhereVisitor</code></strong> — Concrete visitor that renders everything as a SQL WHERE fragment (a <code>String</code>).</li>
+<li><strong><code>MongoFilterVisitor</code></strong> — Concrete visitor that renders everything as a MongoDB query document (a <code>Map&lt;String, Object&gt;</code>).</li>
+<li><strong><code>VisitorDesignPattern</code></strong> — Entry-point (<code>main</code>). Builds a shared <code>Filter</code>, then runs both visitors against it and prints the results.</li>
+</ul>
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<hr />
+<h3 id="conditionjava"><code>Condition.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.visitor;
+
+public class Condition {
+
+    private final String field;
+    private final String operator;
+    private final String value;
+
+    public Condition(String field, String operator, String value) {
+        this.field = field;
+        this.operator = operator;
+        this.value = value;
+    }
+
+    public String getField() {
+        return field;
+    }
+
+    public String getOperator() {
+        return operator;
+    }
+
+    public String getValue() {
+        return value;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.visitor;</code> — Declares that this class belongs to the <code>com.realusecase.patterns.visitor</code> package; this scopes it away from the main class so the visitor layer is logically separated.</li>
+<li><em>(blank line)</em> — Whitespace separating the package declaration from the class body.</li>
+<li><code>public class Condition {</code> — Opens the <code>Condition</code> class; <code>public</code> because visitors in sibling classes and the main class need to construct and read <code>Condition</code> objects.</li>
+<li><em>(blank line)</em> — Whitespace before the field declarations.</li>
+<li><code>private final String field;</code> — Stores the name of the database column or document key (e.g. <code>"age"</code>). <code>private</code> enforces encapsulation — callers must use the getter. <code>final</code> makes it immutable after construction, preventing accidental mutation.</li>
+<li><code>private final String operator;</code> — Stores the comparison operator as a string token (e.g. <code>"&gt;"</code>, <code>"="</code>). <code>final</code> for the same immutability reason.</li>
+<li><code>private final String value;</code> — Stores the comparison value (e.g. <code>"18"</code>, <code>"IN"</code>). Everything is <code>String</code> here because <code>Condition</code> is the neutral data representation — the visitor, not the element, is responsible for interpreting the type.</li>
+<li><em>(blank line)</em> — Whitespace before the constructor.</li>
+<li><code>public Condition(String field, String operator, String value) {</code> — Opens the all-args constructor. <code>public</code> allows construction from the main class. The three parameters map directly to the three fields.</li>
+<li><code>this.field = field;</code> — Assigns the <code>field</code> parameter to the <code>field</code> instance variable. The <code>this.</code> prefix disambiguates the instance variable from the local parameter of the same name.</li>
+<li><code>this.operator = operator;</code> — Same pattern: assigns the <code>operator</code> parameter to the <code>operator</code> instance variable.</li>
+<li><code>this.value = value;</code> — Assigns the <code>value</code> parameter to the <code>value</code> instance variable.</li>
+<li><code>}</code> — Closes the constructor body.</li>
+<li><em>(blank line)</em> — Whitespace before the first getter.</li>
+<li><code>public String getField() {</code> — Opens the accessor for <code>field</code>. <code>public</code> because the abstract visitor and its subclasses read this field to build query fragments.</li>
+<li><code>return field;</code> — Returns the stored field name to the caller.</li>
+<li><code>}</code> — Closes <code>getField</code>.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>public String getOperator() {</code> — Opens the accessor for <code>operator</code>. Visitors that need the operator token (the SQL visitor) call this.</li>
+<li><code>return operator;</code> — Returns the comparison operator string.</li>
+<li><code>}</code> — Closes <code>getOperator</code>.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>public String getValue() {</code> — Opens the accessor for <code>value</code>.</li>
+<li><code>return value;</code> — Returns the stored value string.</li>
+<li><code>}</code> — Closes <code>getValue</code>.</li>
+<li><code>}</code> — Closes the <code>Condition</code> class.</li>
+</ul>
+<hr />
+<h3 id="filterjava"><code>Filter.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.visitor;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+public class Filter {
+
+    private final String logicalOperator;
+    private final List&lt;Condition&gt; conditions;
+
+    public Filter(String logicalOperator, Condition... conditions) {
+        this.logicalOperator = logicalOperator;
+        this.conditions = new ArrayList&lt;&gt;(Arrays.asList(conditions));
+    }
+
+    public String getLogicalOperator() {
+        return logicalOperator;
+    }
+
+    public List&lt;Condition&gt; getConditions() {
+        return conditions;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.visitor;</code> — Declares membership in the visitor sub-package, keeping the data-model classes co-located.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>import java.util.ArrayList;</code> — Brings <code>ArrayList</code> into scope; used to create a mutable list from the vararg array.</li>
+<li><code>import java.util.Arrays;</code> — Brings <code>Arrays</code> into scope; the static helper <code>Arrays.asList()</code> converts the vararg array to a <code>List</code>.</li>
+<li><code>import java.util.List;</code> — Brings the <code>List</code> interface into scope for the field type and return type declarations.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>public class Filter {</code> — Opens the <code>Filter</code> class. <code>public</code> because the main class and visitors reference it.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>private final String logicalOperator;</code> — Stores <code>"AND"</code> or <code>"OR"</code> (or any future operator). <code>final</code> prevents reassignment after construction; <code>private</code> forces callers to use the getter.</li>
+<li><code>private final List&lt;Condition&gt; conditions;</code> — Holds the ordered list of <code>Condition</code> objects that make up this filter. <code>List</code> (not array) is chosen so the abstract visitor can iterate it cleanly with a for-each.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>public Filter(String logicalOperator, Condition... conditions) {</code> — Opens the constructor. The vararg <code>Condition... conditions</code> makes call sites readable: callers pass conditions one by one without manually building an array.</li>
+<li><code>this.logicalOperator = logicalOperator;</code> — Stores the logical operator string.</li>
+<li><code>this.conditions = new ArrayList&lt;&gt;(Arrays.asList(conditions));</code> — Converts the vararg array to a <code>List</code> via <code>Arrays.asList()</code>, then wraps it in a fresh <code>ArrayList</code> so the internal list is a proper mutable/iterable collection and not a fixed-size array-backed list.</li>
+<li><code>}</code> — Closes the constructor.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>public String getLogicalOperator() {</code> — Opens the accessor for the logical operator. Visitors call this when they need to know how to join the translated parts.</li>
+<li><code>return logicalOperator;</code> — Returns the stored logical operator.</li>
+<li><code>}</code> — Closes <code>getLogicalOperator</code>.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>public List&lt;Condition&gt; getConditions() {</code> — Opens the accessor for the conditions list. The abstract visitor iterates over this list.</li>
+<li><code>return conditions;</code> — Returns the conditions list.</li>
+<li><code>}</code> — Closes <code>getConditions</code>.</li>
+<li><code>}</code> — Closes the <code>Filter</code> class.</li>
+</ul>
+<hr />
+<h3 id="abstractfiltervisitorjava"><code>AbstractFilterVisitor.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.visitor;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public abstract class AbstractFilterVisitor&lt;T&gt; {
+
+    public final T visit(Filter filter) {
+        List&lt;T&gt; parts = new ArrayList&lt;&gt;();
+        for (Condition condition : filter.getConditions()) {
+            parts.add(visitCondition(condition));
+        }
+        return combine(filter.getLogicalOperator(), parts);
+    }
+
+    protected abstract T visitCondition(Condition condition);
+
+    protected abstract T combine(String logicalOperator, List&lt;T&gt; parts);
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.visitor;</code> — Declares the package; keeps the abstract visitor with the element classes it visits.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>import java.util.ArrayList;</code> — Brings <code>ArrayList</code> into scope for creating the <code>parts</code> collection inside <code>visit</code>.</li>
+<li><code>import java.util.List;</code> — Brings <code>List</code> into scope for parameter and return types.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>public abstract class AbstractFilterVisitor&lt;T&gt; {</code> — Opens the abstract generic class. <code>abstract</code> prevents direct instantiation — only concrete subclasses can be used. The type parameter <code>T</code> lets each subclass declare the output type it produces (<code>String</code> for SQL, <code>Map&lt;String,Object&gt;</code> for Mongo), giving type-safe results without casts at call sites.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>public final T visit(Filter filter) {</code> — Opens the main entry point for visiting a <code>Filter</code>. <code>public</code> allows external callers (e.g. <code>main</code>) to invoke it. <code>final</code> prevents subclasses from overriding the traversal algorithm — the Template Method pattern: the traversal order is fixed here; only the per-element logic is customisable. Returns <code>T</code> so the caller gets the correctly typed result.</li>
+<li><code>List&lt;T&gt; parts = new ArrayList&lt;&gt;();</code> — Allocates a fresh list to collect the translated representation of each individual <code>Condition</code>. The element type <code>T</code> matches the generic parameter, so the list holds exactly the right type for whichever concrete visitor is running.</li>
+<li><code>for (Condition condition : filter.getConditions()) {</code> — Iterates over every <code>Condition</code> in the filter. This is the traversal that the visitor controls rather than delegating to the elements themselves.</li>
+<li><code>parts.add(visitCondition(condition));</code> — Calls the abstract hook method for one condition. The result (a <code>String</code> or a <code>Map</code>, depending on the subclass) is appended to <code>parts</code>. This is the polymorphic dispatch that distinguishes each visitor's behaviour.</li>
+<li><code>}</code> — Closes the for loop.</li>
+<li><code>return combine(filter.getLogicalOperator(), parts);</code> — After all conditions are translated, calls the abstract <code>combine</code> hook to fold the individual parts into the final result using the filter's logical operator (<code>"AND"</code>, <code>"OR"</code>). Returns the fully assembled result.</li>
+<li><code>}</code> — Closes the <code>visit</code> method.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>protected abstract T visitCondition(Condition condition);</code> — Declares the hook that each subclass must implement. <code>protected</code> means subclasses can override it but external callers cannot call it directly (they call <code>visit</code>). <code>abstract</code> mandates implementation. This is where the per-condition rendering logic lives.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>protected abstract T combine(String logicalOperator, List&lt;T&gt; parts);</code> — Declares the hook for combining multiple translated parts under the logical operator. <code>protected abstract</code> for the same reasons as <code>visitCondition</code>. Together these two abstract methods are the only thing a new backend dialect needs to implement.</li>
+<li><code>}</code> — Closes the <code>AbstractFilterVisitor</code> class.</li>
+</ul>
+<hr />
+<h3 id="sqlwherevisitorjava"><code>SqlWhereVisitor.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.visitor;
+
+import java.util.List;
+import java.util.stream.Collectors;
+
+public class SqlWhereVisitor extends AbstractFilterVisitor&lt;String&gt; {
+
+    @Override
+    protected String visitCondition(Condition condition) {
+        return condition.getField() + &quot; &quot; + condition.getOperator() + &quot; '&quot; + condition.getValue() + &quot;'&quot;;
+    }
+
+    @Override
+    protected String combine(String logicalOperator, List&lt;String&gt; parts) {
+        return &quot;(&quot; + parts.stream().collect(Collectors.joining(&quot; &quot; + logicalOperator + &quot; &quot;)) + &quot;)&quot;;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.visitor;</code> — Declares the package; co-located with the abstract visitor.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>import java.util.List;</code> — Brings <code>List</code> into scope for the <code>combine</code> parameter type.</li>
+<li><code>import java.util.stream.Collectors;</code> — Brings <code>Collectors</code> into scope; <code>Collectors.joining()</code> will be used to concatenate the condition strings.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>public class SqlWhereVisitor extends AbstractFilterVisitor&lt;String&gt; {</code> — Opens the class. <code>extends AbstractFilterVisitor&lt;String&gt;</code> binds the generic type parameter <code>T</code> to <code>String</code>, meaning both hook methods operate on <code>String</code> and <code>visit(Filter)</code> returns a <code>String</code>. This is the concrete visitor for SQL.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>@Override</code> — Annotation telling the compiler this method intentionally overrides an inherited abstract method. The compiler will error if the method signature does not actually match a supertype method, guarding against typos.</li>
+<li><code>protected String visitCondition(Condition condition) {</code> — Opens the implementation of the per-condition hook. <code>protected</code> matches the visibility declared in the abstract class.</li>
+<li><code>return condition.getField() + " " + condition.getOperator() + " '" + condition.getValue() + "'";</code> — Builds a SQL predicate fragment. <code>condition.getField()</code> gives the column name (e.g. <code>age</code>). A literal space separator. <code>condition.getOperator()</code> gives the comparison token (e.g. <code>&gt;</code>). A space. A single-quote, <code>condition.getValue()</code>, a closing single-quote — SQL convention is to wrap string literals in single quotes. Result for the first condition: <code>age &gt; '18'</code>.</li>
+<li><code>}</code> — Closes <code>visitCondition</code>.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>@Override</code> — Same override annotation for the <code>combine</code> method.</li>
+<li><code>protected String combine(String logicalOperator, List&lt;String&gt; parts) {</code> — Opens the method that folds the list of condition strings into one SQL WHERE fragment.</li>
+<li><code>return "(" + parts.stream().collect(Collectors.joining(" " + logicalOperator + " ")) + ")";</code> — <code>parts.stream()</code> creates a stream over the condition strings. <code>Collectors.joining(" " + logicalOperator + " ")</code> concatenates them with the logical operator as delimiter, surrounded by spaces (e.g. <code>" AND "</code>). The whole expression is wrapped in <code>(</code> <code>)</code> to group the predicate — this is standard SQL to ensure correct operator precedence when the fragment is embedded in a larger query. Result: <code>(age &gt; '18' AND country = 'IN')</code>.</li>
+<li><code>}</code> — Closes <code>combine</code>.</li>
+<li><code>}</code> — Closes the <code>SqlWhereVisitor</code> class.</li>
+</ul>
+<hr />
+<h3 id="mongofiltervisitorjava"><code>MongoFilterVisitor.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.visitor;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+public class MongoFilterVisitor extends AbstractFilterVisitor&lt;Map&lt;String, Object&gt;&gt; {
+
+    @Override
+    protected Map&lt;String, Object&gt; visitCondition(Condition condition) {
+        Map&lt;String, Object&gt; node = new LinkedHashMap&lt;&gt;();
+        node.put(condition.getField(), condition.getValue());
+        return node;
+    }
+
+    @Override
+    protected Map&lt;String, Object&gt; combine(String logicalOperator, List&lt;Map&lt;String, Object&gt;&gt; parts) {
+        Map&lt;String, Object&gt; node = new LinkedHashMap&lt;&gt;();
+        node.put(&quot;$&quot; + logicalOperator.toLowerCase(), parts);
+        return node;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.visitor;</code> — Package declaration; keeps the Mongo visitor with the rest of the visitor layer.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>import java.util.LinkedHashMap;</code> — Brings <code>LinkedHashMap</code> into scope. <code>LinkedHashMap</code> is used instead of <code>HashMap</code> to guarantee that keys are iterated in insertion order — important when serialising to BSON/JSON so the resulting document is deterministic.</li>
+<li><code>import java.util.List;</code> — Brings <code>List</code> into scope for the parameter type of <code>combine</code>.</li>
+<li><code>import java.util.Map;</code> — Brings the <code>Map</code> interface into scope; used as the return type and field type throughout.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>public class MongoFilterVisitor extends AbstractFilterVisitor&lt;Map&lt;String, Object&gt;&gt; {</code> — Opens the class. Binds <code>T</code> to <code>Map&lt;String, Object&gt;</code>, meaning every hook method produces a map and <code>visit(Filter)</code> returns a <code>Map&lt;String, Object&gt;</code>. The <code>Object</code> value type accommodates both <code>String</code> values (leaf nodes) and <code>List&lt;Map&lt;...&gt;&gt;</code> values (the operator node).</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>@Override</code> — Signals intentional override of the abstract <code>visitCondition</code> method.</li>
+<li><code>protected Map&lt;String, Object&gt; visitCondition(Condition condition) {</code> — Opens the per-condition implementation for MongoDB. Returns one document node per condition.</li>
+<li><code>Map&lt;String, Object&gt; node = new LinkedHashMap&lt;&gt;();</code> — Creates an empty ordered map that will represent one MongoDB equality/comparison document node. <code>LinkedHashMap</code> preserves insertion order so <code>{field: value}</code> always serialises in a predictable sequence.</li>
+<li><code>node.put(condition.getField(), condition.getValue());</code> — Puts a single key-value pair: the field name as key and the condition value as the map value. This produces a simple equality match document (e.g. <code>{age: "18"}</code>). Note: the <code>operator</code> from <code>Condition</code> is not represented here — this implementation models only equality; extending to range operators (<code>$gt</code>, <code>$lt</code>) would require a nested map here.</li>
+<li><code>return node;</code> — Returns the constructed single-entry map to the <code>visit</code> loop.</li>
+<li><code>}</code> — Closes <code>visitCondition</code>.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>@Override</code> — Signals intentional override of the abstract <code>combine</code> method.</li>
+<li><code>protected Map&lt;String, Object&gt; combine(String logicalOperator, List&lt;Map&lt;String, Object&gt;&gt; parts) {</code> — Opens the method that assembles the final MongoDB query document from the per-condition nodes.</li>
+<li><code>Map&lt;String, Object&gt; node = new LinkedHashMap&lt;&gt;();</code> — Creates the top-level result map that will hold the logical operator key and the list of condition nodes.</li>
+<li><code>node.put("$" + logicalOperator.toLowerCase(), parts);</code> — MongoDB's logical operators are prefixed with <code>$</code> and lower-cased (e.g. <code>"$and"</code>, <code>"$or"</code>). <code>logicalOperator.toLowerCase()</code> normalises the caller's <code>"AND"</code> to <code>"and"</code>. The entire <code>parts</code> list becomes the value, producing <code>{$and: [{age:"18"}, {country:"IN"}]}</code>.</li>
+<li><code>return node;</code> — Returns the fully assembled MongoDB query document.</li>
+<li><code>}</code> — Closes <code>combine</code>.</li>
+<li><code>}</code> — Closes the <code>MongoFilterVisitor</code> class.</li>
+</ul>
+<hr />
+<h3 id="visitordesignpatternjava"><code>VisitorDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.visitor.Condition;
+import com.realusecase.patterns.visitor.Filter;
+import com.realusecase.patterns.visitor.MongoFilterVisitor;
+import com.realusecase.patterns.visitor.SqlWhereVisitor;
+
+public class VisitorDesignPattern {
+
+    public static void main(String[] args) {
+        Filter filter = new Filter(&quot;AND&quot;, new Condition(&quot;age&quot;, &quot;&gt;&quot;, &quot;18&quot;),
+                new Condition(&quot;country&quot;, &quot;=&quot;, &quot;IN&quot;));
+        System.out.println(&quot;SQL:   &quot; + new SqlWhereVisitor().visit(filter));
+        System.out.println(&quot;Mongo: &quot; + new MongoFilterVisitor().visit(filter));
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — Declares the top-level package; this class sits one level above the visitor sub-package, acting as the application entry point that wires everything together.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>import com.realusecase.patterns.visitor.Condition;</code> — Brings the <code>Condition</code> class into scope so the main method can instantiate it without a fully-qualified name.</li>
+<li><code>import com.realusecase.patterns.visitor.Filter;</code> — Brings the <code>Filter</code> class into scope for the same reason.</li>
+<li><code>import com.realusecase.patterns.visitor.MongoFilterVisitor;</code> — Brings the MongoDB visitor into scope.</li>
+<li><code>import com.realusecase.patterns.visitor.SqlWhereVisitor;</code> — Brings the SQL visitor into scope.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>public class VisitorDesignPattern {</code> — Opens the main class. <code>public</code> is required for the JVM to locate and invoke <code>main</code>.</li>
+<li><em>(blank line)</em> — Whitespace.</li>
+<li><code>public static void main(String[] args) {</code> — Opens the program entry point. <code>public static</code> are JVM requirements for <code>main</code>. <code>void</code> because <code>main</code> does not return a value. <code>String[] args</code> receives command-line arguments (unused here).</li>
+<li><code>Filter filter = new Filter("AND", new Condition("age", "&gt;", "18"),</code> — Constructs the shared <code>Filter</code> object with logical operator <code>"AND"</code> and the first <code>Condition</code>: field <code>"age"</code>, operator <code>"&gt;"</code>, value <code>"18"</code>. The line is split across two lines for readability.</li>
+<li><code>new Condition("country", "=", "IN"));</code> — Second <code>Condition</code> passed as the second vararg argument: field <code>"country"</code>, operator <code>"="</code>, value <code>"IN"</code>. The closing <code>)</code> ends the <code>Filter</code> constructor call; <code>;</code> ends the statement.</li>
+<li><code>System.out.println("SQL:   " + new SqlWhereVisitor().visit(filter));</code> — Creates a fresh <code>SqlWhereVisitor</code> (no state, no constructor args needed), calls <code>visit(filter)</code> which returns the SQL string, concatenates the label <code>"SQL:   "</code> to it, and prints it to stdout with a trailing newline.</li>
+<li><code>System.out.println("Mongo: " + new MongoFilterVisitor().visit(filter));</code> — Same pattern: creates a <code>MongoFilterVisitor</code>, calls <code>visit(filter)</code> which returns a <code>Map&lt;String,Object&gt;</code>, concatenates the label <code>"Mongo: "</code>, and prints. The <code>Map.toString()</code> representation produced by <code>LinkedHashMap</code> is <code>{$and=[{age=18}, {country=IN}]}</code>.</li>
+<li><code>}</code> — Closes the <code>main</code> method body.</li>
+<li><code>}</code> — Closes the <code>VisitorDesignPattern</code> class.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why the Visitor pattern at all?</strong><br />
+The <code>Filter</code> and <code>Condition</code> classes are pure data holders. The question of <em>how to render</em> them is intentionally not their responsibility. Each new backend (SQL, MongoDB, Elasticsearch, Parquet predicates, etc.) requires completely different rendering logic. If that logic lived inside <code>Filter</code>/<code>Condition</code>, every new backend would mean a new method on every data class — Open/Closed Principle violation. The Visitor pattern localises each backend's logic in one class and keeps the data model frozen.</p>
+<p><strong>Why an abstract class instead of an interface for the visitor?</strong><br />
+<code>AbstractFilterVisitor</code> uses the Template Method pattern on top of the Visitor pattern. The <code>visit(Filter)</code> method is marked <code>final</code> and owns the traversal loop; only the <em>rendering</em> hooks (<code>visitCondition</code>, <code>combine</code>) are abstract. An interface cannot contain a <code>final</code> template method, and a default interface method cannot be made final either. The abstract class is the correct tool.</p>
+<p><strong>Why is <code>T</code> the generic type parameter?</strong><br />
+Without generics, both <code>visitCondition</code> and <code>combine</code> would have to return <code>Object</code>, forcing callers to cast. With <code>T</code>, the <code>SqlWhereVisitor</code> contract is <code>visit(Filter) → String</code> and <code>MongoFilterVisitor</code>'s is <code>visit(Filter) → Map&lt;String,Object&gt;</code> — both checked at compile time with no casts.</p>
+<p><strong>Why <code>LinkedHashMap</code> instead of <code>HashMap</code>?</strong><br />
+MongoDB query documents have defined key order expectations (the operator key <code>$and</code> should precede its operands). <code>LinkedHashMap</code> preserves insertion order, making the output deterministic across JVM runs and suitable for direct BSON serialisation.</p>
+<p><strong>Why are <code>Condition</code> and <code>Filter</code> immutable (all fields <code>final</code>)?</strong><br />
+A filter sent to multiple visitors simultaneously must not be mutated between visits. Immutable data classes make it safe to share one <code>Filter</code> object across any number of visitor invocations, including concurrent ones.</p>
+<p><strong>Trade-offs:</strong><br />
+- Adding a <em>new element type</em> (e.g. a <code>NestedFilter</code> that wraps another <code>Filter</code>) requires modifying every existing concrete visitor — this is the classic Visitor pattern drawback.<br />
+- The MongoDB visitor silently drops the <code>operator</code> field from <code>Condition</code> (it only emits equality matches). A production implementation would need a second dispatch on the operator string to emit <code>{field: {$gt: value}}</code> for <code>&gt;</code>.</p>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when <code>main()</code> runs)</h2>
+<ol>
+<li><strong><code>main</code> starts.</strong> The JVM calls <code>VisitorDesignPattern.main(String[])</code>.</li>
+<li><strong>Filter construction.</strong></li>
+<li><code>new Condition("age", "&gt;", "18")</code> — allocates <code>c1</code>: <code>field="age"</code>, <code>operator="&gt;"</code>, <code>value="18"</code>.</li>
+<li><code>new Condition("country", "=", "IN")</code> — allocates <code>c2</code>: <code>field="country"</code>, <code>operator="="</code>, <code>value="IN"</code>.</li>
+<li><code>new Filter("AND", c1, c2)</code> — <code>Arrays.asList(c1, c2)</code> wraps the vararg array; <code>new ArrayList&lt;&gt;(...)</code> copies it; <code>filter</code> now holds <code>logicalOperator="AND"</code>, <code>conditions=[c1, c2]</code>.</li>
+<li><strong>SQL visitor runs.</strong></li>
+<li><code>new SqlWhereVisitor()</code> — allocates the visitor (no state).</li>
+<li><code>.visit(filter)</code> calls <code>AbstractFilterVisitor.visit(filter)</code>.</li>
+<li><code>parts = new ArrayList&lt;&gt;()</code>.</li>
+<li>Loop iteration 1: <code>visitCondition(c1)</code> → <code>"age" + " " + "&gt;" + " '" + "18" + "'"</code> → <code>"age &gt; '18'"</code> → appended to <code>parts</code>.</li>
+<li>Loop iteration 2: <code>visitCondition(c2)</code> → <code>"country" + " " + "=" + " '" + "IN" + "'"</code> → <code>"country = 'IN'"</code> → appended to <code>parts</code>.</li>
+<li><code>combine("AND", ["age &gt; '18'", "country = 'IN'"])</code>:<ul>
+<li><code>parts.stream().collect(Collectors.joining(" AND "))</code> → <code>"age &gt; '18' AND country = 'IN'"</code>.</li>
+<li>Wraps in <code>(</code> <code>)</code> → <code>"(age &gt; '18' AND country = 'IN')"</code>.</li>
+</ul>
+</li>
+<li><code>System.out.println("SQL:   " + "(age &gt; '18' AND country = 'IN')")</code> prints <code>SQL:   (age &gt; '18' AND country = 'IN')</code>.</li>
+<li><strong>Mongo visitor runs.</strong></li>
+<li><code>new MongoFilterVisitor()</code> — allocates the visitor (no state).</li>
+<li><code>.visit(filter)</code> calls <code>AbstractFilterVisitor.visit(filter)</code>.</li>
+<li><code>parts = new ArrayList&lt;&gt;()</code>.</li>
+<li>Loop iteration 1: <code>visitCondition(c1)</code> → <code>new LinkedHashMap&lt;&gt;()</code>, <code>node.put("age", "18")</code> → <code>{age=18}</code> → appended to <code>parts</code>.</li>
+<li>Loop iteration 2: <code>visitCondition(c2)</code> → <code>new LinkedHashMap&lt;&gt;()</code>, <code>node.put("country", "IN")</code> → <code>{country=IN}</code> → appended to <code>parts</code>.</li>
+<li><code>combine("AND", [{age=18}, {country=IN}])</code>:<ul>
+<li><code>"$" + "AND".toLowerCase()</code> → <code>"$and"</code>.</li>
+<li><code>node.put("$and", [{age=18}, {country=IN}])</code> → <code>{$and=[{age=18}, {country=IN}]}</code>.</li>
+</ul>
+</li>
+<li><code>System.out.println("Mongo: " + "{$and=[{age=18}, {country=IN}]}")</code> prints <code>Mongo: {$and=[{age=18}, {country=IN}]}</code>.</li>
+<li><strong><code>main</code> returns.</strong> JVM exits.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>SQL:   (age &gt; '18' AND country = 'IN')
+Mongo: {$and=[{age=18}, {country=IN}]}
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># From the project root (online build):
+mvn clean package
+
+# Offline build (if Maven repository is vendored):
+mvn -o clean package
+
+# Run the main class:
+java -cp target/classes com.realusecase.patterns.VisitorDesignPattern
+</code></pre>
+<p>If building as part of the parent multi-module project:</p>
+<pre><code class="language-bash">cd /home/gaian/Videos/Design-Pattern-RealUseCase/RealUseCase_Behavioral/RealUseCase_Visitor_Design_Pattern
+mvn -o clean compile
+java -cp target/classes com.realusecase.patterns.VisitorDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ol>
+<li>
+<p><strong>Query DSL compilation</strong> — A single AST node tree (AND/OR/NOT/field predicates) can be visited by an ElasticsearchQueryVisitor, a LuceneQueryStringVisitor, a BigQueryStandardSQLVisitor, and a DynamoDBFilterExpressionVisitor without the AST nodes knowing any of those targets exist.</p>
+</li>
+<li>
+<p><strong>Report generation from a domain model</strong> — An <code>InvoiceVisitor</code> hierarchy can produce a PDF renderer, an HTML renderer, and a CSV exporter from the same <code>Invoice</code>/<code>LineItem</code> object graph.</p>
+</li>
+<li>
+<p><strong>Compiler passes</strong> — AST nodes (expressions, statements, declarations) accept visitors for type checking, constant folding, dead code elimination, and code generation — each pass is an independent visitor.</p>
+</li>
+<li>
+<p><strong>Static analysis and linting</strong> — A code model is fixed; each lint rule is a visitor that traverses the tree and collects violations without modifying the model.</p>
+</li>
+<li>
+<p><strong>Serialisation to multiple formats</strong> — A unified domain object graph (e.g. a configuration model) can be serialised to JSON, YAML, TOML, and XML by four distinct visitors, keeping the domain model free of serialisation concerns.</p>
+</li>
+<li>
+<p><strong>Pricing / discount engines</strong> — A <code>ShoppingCart</code> with <code>PhysicalItem</code>, <code>DigitalItem</code>, and <code>SubscriptionItem</code> elements can be visited by a <code>StandardPricingVisitor</code>, a <code>BlackFridayDiscountVisitor</code>, and a <code>TaxCalculationVisitor</code> independently and composably.</p>
+</li>
+</ol>
+</body>
+</html>

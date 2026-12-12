@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Interpreter Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="interpreter-design-pattern-behavioral">Interpreter Design Pattern (Behavioral)</h1>
+<blockquote>
+<p>Represent sentences in a language as a composable tree of expression objects, each knowing how to interpret itself.</p>
+</blockquote>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>The Interpreter pattern defines a grammar for a language and provides an interpreter that uses the grammar to evaluate sentences written in that language. The problem it solves is translating structured input — such as a filter rule, a query clause, or a configuration expression — into a concrete result without hard-coding the parsing logic inside every consumer. By giving each grammar rule its own class with an <code>interpret()</code> method, new rules can be added without touching existing ones, and complex sentences are built by composing simple rule objects in a tree.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>This implementation models a <strong>dynamic SQL WHERE-clause builder</strong>. Production systems frequently receive filter criteria from a UI, an API query-string, or a rule engine, and must translate them into a database predicate. Hard-coding every possible combination of AND/OR conditions is unmaintainable. The Interpreter pattern lets the application build an expression tree at runtime — <code>ConditionExpression</code> for a single field comparison, <code>AndExpression</code> to join two sub-clauses with AND, <code>OrExpression</code> to join them with OR — and call <code>interpret()</code> on the root to get the complete SQL fragment. This is exactly how ORM criteria builders (Hibernate <code>CriteriaBuilder</code>, Spring Data <code>Specification</code>) work internally.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>Three kinds of participants collaborate:</p>
+<ol>
+<li><strong>AbstractExpression</strong> (<code>IExpression</code>) — declares the <code>interpret()</code> contract that every node in the tree must fulfil.</li>
+<li><strong>TerminalExpression</strong> (<code>ConditionExpression</code>) — a leaf node. It holds a single atomic fact (a field, an operator, and a value) and knows how to render it as a string. It does not delegate to any child.</li>
+<li><strong>NonTerminalExpression</strong> (<code>AndExpression</code>, <code>OrExpression</code>) — an inner node. It wraps two child <code>IExpression</code> objects and combines their interpreted strings with a logical operator. The recursion stops at the terminal leaves.</li>
+<li><strong>Client</strong> (<code>InterpreterDesignPattern</code>) — assembles the tree and fires <code>interpret()</code> on the root. It never knows the recursive depth; the tree structure handles that automatically.</li>
+</ol>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code>         &lt;&lt;interface&gt;&gt;
+          IExpression
+         +interpret(): String
+               ^
+    ___________|___________
+   |           |           |
+ConditionExpr  AndExpr   OrExpr
+-field: String -left: IExpr -left: IExpr
+-operator: Str -right:IExpr -right:IExpr
+-value: String
++interpret()   +interpret()  +interpret()
+  (terminal)   (delegates)   (delegates)
+
+Client (InterpreterDesignPattern)
+  +main(): builds tree, calls root.interpret()
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>IExpression</code></strong> — Abstract Expression interface; the single method <code>interpret()</code> is the grammar contract every node must satisfy.</li>
+<li><strong><code>ConditionExpression</code></strong> — Terminal Expression; a leaf holding one field/operator/value triple that produces a raw SQL-like predicate string.</li>
+<li><strong><code>AndExpression</code></strong> — Non-terminal Expression; wraps two child expressions and joins their outputs with the logical AND keyword inside parentheses.</li>
+<li><strong><code>OrExpression</code></strong> — Non-terminal Expression; wraps two child expressions and joins their outputs with the logical OR keyword inside parentheses.</li>
+<li><strong><code>InterpreterDesignPattern</code></strong> — Client / entry point; constructs the expression tree and prints the interpreted result.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="iexpressionjava"><code>IExpression.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.interpreter;
+
+public interface IExpression {
+
+    String interpret();
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.interpreter;</code> — declares that this type belongs to the <code>com.realusecase.patterns.interpreter</code> sub-package, keeping the interpreter grammar classes grouped apart from the client entry point.</li>
+<li><em>(blank line)</em> — whitespace separating the package declaration from the type declaration, a Java style convention.</li>
+<li><code>public interface IExpression {</code> — opens the definition of a public interface named <code>IExpression</code>. Using an interface (rather than an abstract class) means any class — regardless of its own inheritance hierarchy — can become part of the grammar tree simply by implementing this one method. The name <code>IExpression</code> follows the common "I-prefix" convention for interfaces.</li>
+<li><em>(blank line)</em> — whitespace separating the interface header from its member.</li>
+<li><code>String interpret();</code> — declares the sole contract method. It takes no arguments because every expression node is self-contained: it already holds everything it needs (child nodes or literal field/operator/value data). It returns <code>String</code> because the real-world use case is building a SQL predicate fragment that will later be concatenated or logged. The method has no body because this is an interface; implementing classes supply the logic.</li>
+<li><code>}</code> — closes the <code>IExpression</code> interface block.</li>
+</ul>
+<hr />
+<h3 id="conditionexpressionjava"><code>ConditionExpression.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.interpreter;
+
+public class ConditionExpression implements IExpression {
+
+    private final String field;
+    private final String operator;
+    private final String value;
+
+    public ConditionExpression(String field, String operator, String value) {
+        this.field = field;
+        this.operator = operator;
+        this.value = value;
+    }
+
+    @Override
+    public String interpret() {
+        return field + &quot; &quot; + operator + &quot; '&quot; + value + &quot;'&quot;;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.interpreter;</code> — places this class in the same interpreter sub-package as its siblings so they are co-located and share the package namespace.</li>
+<li><em>(blank line)</em> — conventional whitespace after the package declaration.</li>
+<li><code>public class ConditionExpression implements IExpression {</code> — opens the class declaration. <code>public</code> makes it visible to the client in the parent package. <code>implements IExpression</code> formally binds this class to the grammar contract; the compiler will enforce that <code>interpret()</code> is present.</li>
+<li><em>(blank line)</em> — separates the class header from its fields.</li>
+<li><code>private final String field;</code> — stores the database column name (e.g., <code>"age"</code>, <code>"country"</code>). <code>private</code> enforces encapsulation — only this class's own methods read it. <code>final</code> prevents accidental reassignment after construction, making the object safely immutable.</li>
+<li><code>private final String operator;</code> — stores the comparison operator (e.g., <code>"&gt;"</code>, <code>"="</code>). <code>private final</code> for the same immutability and encapsulation reasons as <code>field</code>.</li>
+<li><code>private final String value;</code> — stores the literal value to compare against (e.g., <code>"18"</code>, <code>"IN"</code>). <code>private final</code> for the same reasons; the value is supplied at construction time and never changes.</li>
+<li><em>(blank line)</em> — separates fields from the constructor.</li>
+<li><code>public ConditionExpression(String field, String operator, String value) {</code> — opens the constructor. It is <code>public</code> so that the client class (in the parent package) can instantiate terminal expressions. The three parameters mirror the three fields, allowing a concise one-shot initialisation.</li>
+<li><code>this.field = field;</code> — assigns the <code>field</code> parameter to the instance variable of the same name. <code>this.</code> disambiguates the instance variable from the parameter.</li>
+<li><code>this.operator = operator;</code> — assigns the <code>operator</code> parameter to the instance variable; same disambiguation rationale.</li>
+<li><code>this.value = value;</code> — assigns the <code>value</code> parameter to the instance variable; same disambiguation rationale.</li>
+<li><code>}</code> — closes the constructor block.</li>
+<li><em>(blank line)</em> — separates the constructor from the method.</li>
+<li><code>@Override</code> — signals to the compiler that the following method is intentionally fulfilling a contract from a supertype (<code>IExpression</code>). If the interface signature ever changes and this method no longer matches, the compiler reports an error rather than silently creating an unrelated overload.</li>
+<li><code>public String interpret() {</code> — opens the implementation of the grammar contract. <code>public</code> is required because the interface method is implicitly public. <code>String</code> matches the return type declared in <code>IExpression</code>.</li>
+<li><code>return field + " " + operator + " '" + value + "'";</code> — concatenates the three stored pieces into a SQL-like predicate fragment. A space separates <code>field</code> from <code>operator</code>. The <code>value</code> is wrapped in single quotes (SQL string literal convention). For example, <code>new ConditionExpression("age", "&gt;", "18")</code> produces <code>age &gt; '18'</code>. This is the terminal interpretation — no child nodes are consulted because a single condition is the atomic unit of the grammar.</li>
+<li><code>}</code> — closes the <code>interpret()</code> method block.</li>
+<li><code>}</code> — closes the <code>ConditionExpression</code> class block.</li>
+</ul>
+<hr />
+<h3 id="andexpressionjava"><code>AndExpression.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.interpreter;
+
+public class AndExpression implements IExpression {
+
+    private final IExpression left;
+    private final IExpression right;
+
+    public AndExpression(IExpression left, IExpression right) {
+        this.left = left;
+        this.right = right;
+    }
+
+    @Override
+    public String interpret() {
+        return &quot;(&quot; + left.interpret() + &quot; AND &quot; + right.interpret() + &quot;)&quot;;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.interpreter;</code> — places this class in the interpreter grammar sub-package alongside all other expression types.</li>
+<li><em>(blank line)</em> — conventional whitespace after the package declaration.</li>
+<li><code>public class AndExpression implements IExpression {</code> — opens the class. <code>public</code> so the client can instantiate it. <code>implements IExpression</code> binds it to the grammar contract. This is a <strong>non-terminal</strong> expression: it holds references to child expressions rather than raw data.</li>
+<li><em>(blank line)</em> — separates class header from fields.</li>
+<li><code>private final IExpression left;</code> — stores the left operand of the AND. The type is <code>IExpression</code>, not a concrete class — this is the key polymorphism: <code>left</code> can be a <code>ConditionExpression</code>, another <code>AndExpression</code>, an <code>OrExpression</code>, or any future grammar node, enabling arbitrary tree depth without changing this class.</li>
+<li><code>private final IExpression right;</code> — stores the right operand of the AND. Same polymorphic reasoning as <code>left</code>. Both fields are <code>final</code> so the tree structure is immutable after construction, preventing accidental mutation of a shared sub-tree.</li>
+<li><em>(blank line)</em> — separates fields from constructor.</li>
+<li><code>public AndExpression(IExpression left, IExpression right) {</code> — opens the constructor. Accepts both child expressions at creation time, enforcing that <code>AndExpression</code> is always fully wired — there is no half-initialised state.</li>
+<li><code>this.left = left;</code> — assigns the left child parameter to the instance variable.</li>
+<li><code>this.right = right;</code> — assigns the right child parameter to the instance variable.</li>
+<li><code>}</code> — closes the constructor block.</li>
+<li><em>(blank line)</em> — separates constructor from method.</li>
+<li><code>@Override</code> — marks the method as fulfilling the <code>IExpression</code> contract; same compiler-safety rationale as in <code>ConditionExpression</code>.</li>
+<li><code>public String interpret() {</code> — opens the non-terminal interpretation method.</li>
+<li><code>return "(" + left.interpret() + " AND " + right.interpret() + ")";</code> — this single line encodes the recursive descent. <code>left.interpret()</code> is called first, which may itself recurse arbitrarily deep into a sub-tree. Then the literal string <code>" AND "</code> is inserted as the joining keyword. Then <code>right.interpret()</code> recurses into the right sub-tree. The whole result is wrapped in parentheses <code>( ... )</code> to ensure correct SQL operator precedence when this AND clause is itself nested inside an OR or another AND. For example, if <code>left</code> produces <code>age &gt; '18'</code> and <code>right</code> produces <code>(country = 'IN' OR country = 'US')</code>, the result is <code>(age &gt; '18' AND (country = 'IN' OR country = 'US'))</code>.</li>
+<li><code>}</code> — closes the <code>interpret()</code> method block.</li>
+<li><code>}</code> — closes the <code>AndExpression</code> class block.</li>
+</ul>
+<hr />
+<h3 id="orexpressionjava"><code>OrExpression.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.interpreter;
+
+public class OrExpression implements IExpression {
+
+    private final IExpression left;
+    private final IExpression right;
+
+    public OrExpression(IExpression left, IExpression right) {
+        this.left = left;
+        this.right = right;
+    }
+
+    @Override
+    public String interpret() {
+        return &quot;(&quot; + left.interpret() + &quot; OR &quot; + right.interpret() + &quot;)&quot;;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.interpreter;</code> — places this class in the interpreter grammar sub-package.</li>
+<li><em>(blank line)</em> — conventional whitespace after the package declaration.</li>
+<li><code>public class OrExpression implements IExpression {</code> — opens the class. Structurally identical to <code>AndExpression</code> except for the logical operator it emits; the same design rationale (non-terminal, polymorphic children, implements grammar contract) applies.</li>
+<li><em>(blank line)</em> — separates class header from fields.</li>
+<li><code>private final IExpression left;</code> — left child expression, typed as the interface for polymorphism; <code>final</code> for immutability. Identical rationale to <code>AndExpression.left</code>.</li>
+<li><code>private final IExpression right;</code> — right child expression, typed as the interface for polymorphism; <code>final</code> for immutability. Identical rationale to <code>AndExpression.right</code>.</li>
+<li><em>(blank line)</em> — separates fields from constructor.</li>
+<li><code>public OrExpression(IExpression left, IExpression right) {</code> — opens the constructor; both children are required at construction time for the same reason as <code>AndExpression</code>.</li>
+<li><code>this.left = left;</code> — assigns the left child parameter to the instance variable.</li>
+<li><code>this.right = right;</code> — assigns the right child parameter to the instance variable.</li>
+<li><code>}</code> — closes the constructor block.</li>
+<li><em>(blank line)</em> — separates constructor from method.</li>
+<li><code>@Override</code> — compiler-checked interface fulfilment marker.</li>
+<li><code>public String interpret() {</code> — opens the non-terminal interpretation method.</li>
+<li><code>return "(" + left.interpret() + " OR " + right.interpret() + ")";</code> — same recursive descent as <code>AndExpression.interpret()</code> but emits the keyword <code>" OR "</code> instead of <code>" AND "</code>. The parentheses serve the same SQL precedence purpose. For example, with <code>left = ConditionExpression("country", "=", "IN")</code> and <code>right = ConditionExpression("country", "=", "US")</code>, this produces <code>(country = 'IN' OR country = 'US')</code>.</li>
+<li><code>}</code> — closes the <code>interpret()</code> method block.</li>
+<li><code>}</code> — closes the <code>OrExpression</code> class block.</li>
+</ul>
+<hr />
+<h3 id="interpreterdesignpatternjava"><code>InterpreterDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.interpreter.AndExpression;
+import com.realusecase.patterns.interpreter.ConditionExpression;
+import com.realusecase.patterns.interpreter.IExpression;
+import com.realusecase.patterns.interpreter.OrExpression;
+
+public class InterpreterDesignPattern {
+
+    public static void main(String[] args) {
+        IExpression expression = new AndExpression(
+                new ConditionExpression(&quot;age&quot;, &quot;&gt;&quot;, &quot;18&quot;),
+                new OrExpression(new ConditionExpression(&quot;country&quot;, &quot;=&quot;, &quot;IN&quot;),
+                        new ConditionExpression(&quot;country&quot;, &quot;=&quot;, &quot;US&quot;)));
+        System.out.println(expression.interpret());
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — places the client class in the parent package <code>com.realusecase.patterns</code>, one level above the grammar sub-package. This reflects that the client is not part of the grammar itself; it is the consumer that assembles and evaluates the grammar.</li>
+<li><em>(blank line)</em> — conventional whitespace after the package declaration.</li>
+<li><code>import com.realusecase.patterns.interpreter.AndExpression;</code> — brings <code>AndExpression</code> into scope so the client can reference it by simple name. It is needed because the client is in a different package.</li>
+<li><code>import com.realusecase.patterns.interpreter.ConditionExpression;</code> — brings <code>ConditionExpression</code> into scope; same cross-package import rationale.</li>
+<li><code>import com.realusecase.patterns.interpreter.IExpression;</code> — brings the <code>IExpression</code> interface into scope so the root variable can be declared with the abstract type, not a concrete class. Programming to the interface here means the main method does not care whether the root is an AND, OR, or anything else.</li>
+<li><code>import com.realusecase.patterns.interpreter.OrExpression;</code> — brings <code>OrExpression</code> into scope; same cross-package import rationale.</li>
+<li><em>(blank line)</em> — whitespace separating imports from the class declaration.</li>
+<li><code>public class InterpreterDesignPattern {</code> — opens the public client class. The class name matches the file name, as required by Java. <code>public</code> makes it runnable from the command line by the JVM launcher.</li>
+<li><em>(blank line)</em> — whitespace separating class header from its method.</li>
+<li><code>public static void main(String[] args) {</code> — opens the standard Java entry point. <code>public</code> so the JVM can call it. <code>static</code> so it runs without instantiating the class. <code>void</code> because the JVM does not use a return value. <code>String[] args</code> receives any command-line arguments (none are used here, but the signature is mandated by the JVM spec).</li>
+<li><code>IExpression expression = new AndExpression(</code> — declares the root of the expression tree as type <code>IExpression</code> (the abstract type). This is the client's only interaction point with the tree — it holds a reference to the root and later calls <code>interpret()</code> on it, without knowing or caring what the internal structure looks like. The <code>new AndExpression(</code> call begins constructing the root node, whose constructor will receive two child expressions.</li>
+<li><code>new ConditionExpression("age", "&gt;", "18"),</code> — constructs the <strong>left child</strong> of the root <code>AndExpression</code>. This is a terminal leaf: field <code>"age"</code>, operator <code>"&gt;"</code>, value <code>"18"</code>. When interpreted it will produce <code>age &gt; '18'</code>. The trailing comma indicates that more arguments to <code>AndExpression(...)</code> follow.</li>
+<li><code>new OrExpression(new ConditionExpression("country", "=", "IN"),</code> — constructs the <strong>right child</strong> of the root <code>AndExpression</code>. The right child is itself a non-terminal <code>OrExpression</code>, showing the composability of the pattern. <code>OrExpression</code>'s left child is <code>ConditionExpression("country", "=", "IN")</code>, a terminal that will produce <code>country = 'IN'</code>. The trailing comma indicates the second argument to <code>OrExpression(...)</code> follows.</li>
+<li><code>new ConditionExpression("country", "=", "US")));</code> — constructs the right child of the <code>OrExpression</code>: a terminal leaf for <code>country = 'US'</code>. The three closing parentheses close, in order: the <code>OrExpression(...)</code> constructor call, the <code>AndExpression(...)</code> constructor call, and the <code>new AndExpression(...)</code> that forms the right-hand side of the variable assignment. The semicolon ends the statement.</li>
+<li><code>System.out.println(expression.interpret());</code> — calls <code>interpret()</code> on the root of the tree and prints the result to standard output. <code>System.out</code> is the standard output stream. <code>println</code> prints the string followed by a newline. The single call to <code>expression.interpret()</code> triggers the entire recursive tree traversal — each node delegates to its children before composing the result.</li>
+<li><code>}</code> — closes the <code>main</code> method block.</li>
+<li><code>}</code> — closes the <code>InterpreterDesignPattern</code> class block.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why the Interpreter pattern?</strong><br />
+The domain requirement is to compose arbitrary filter conditions (AND/OR trees of field comparisons) at runtime. Hard-coding every combination as a series of <code>if</code> branches would produce O(n^2) code that is impossible to extend. The Interpreter pattern maps the grammar directly onto an object tree: one class per grammar rule. Adding a NOT expression, a LIKE expression, or a BETWEEN expression means adding one new class without touching existing code — this is the Open/Closed Principle in practice.</p>
+<p><strong>Why <code>IExpression</code> as an interface rather than an abstract class?</strong><br />
+An interface imposes the least constraint on implementors. <code>ConditionExpression</code>, <code>AndExpression</code>, and <code>OrExpression</code> share no state and no common behaviour — they only share the <code>interpret()</code> contract. An abstract class would unnecessarily couple them via a shared inheritance chain.</p>
+<p><strong>Why are the fields <code>final</code> in every class?</strong><br />
+Expression trees are structural: once assembled, a node's meaning should not change. Immutability makes trees safe to share across threads and prevents subtle bugs where a node is mutated between assembly and evaluation.</p>
+<p><strong>Why does <code>AndExpression</code>/<code>OrExpression</code> accept <code>IExpression</code> (not a concrete type) for its children?</strong><br />
+Typing children as the interface is the mechanism that gives the pattern its composability. It allows any grammar node — terminal or non-terminal — to appear as a child, enabling unlimited nesting depth without any change to the combinator classes.</p>
+<p><strong>Why are the single-value comparison and the logical combinators in separate classes?</strong><br />
+Single Responsibility Principle: <code>ConditionExpression</code> knows only how to render a leaf predicate; <code>AndExpression</code> and <code>OrExpression</code> know only how to combine two sub-expressions. Neither needs to know the other's implementation details.</p>
+<p><strong>Trade-offs:</strong><br />
+- The pattern excels when the grammar is small and the number of rules is bounded. With dozens of operators (LIKE, BETWEEN, IN, NOT, IS NULL, etc.) the number of classes grows linearly with the grammar, which can become verbose.<br />
+- Each call to <code>interpret()</code> rebuilds the string from scratch; there is no caching. For extremely deep trees evaluated millions of times this could be a performance concern, though for the SQL-building use case it is negligible.<br />
+- The pattern does not validate operator syntax or data types; that responsibility would belong to a separate validation layer.</p>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when <code>main()</code> runs)</h2>
+<ol>
+<li>The JVM calls <code>InterpreterDesignPattern.main(String[])</code>.</li>
+<li>Three <code>ConditionExpression</code> objects are created on the heap:</li>
+<li><code>leaf1</code> = <code>ConditionExpression("age", "&gt;", "18")</code></li>
+<li><code>leaf2</code> = <code>ConditionExpression("country", "=", "IN")</code></li>
+<li><code>leaf3</code> = <code>ConditionExpression("country", "=", "US")</code></li>
+<li>An <code>OrExpression</code> is created with <code>left = leaf2</code> and <code>right = leaf3</code>. Call it <code>orNode</code>.</li>
+<li>An <code>AndExpression</code> is created with <code>left = leaf1</code> and <code>right = orNode</code>. Call it <code>andNode</code> (the root).</li>
+<li><code>expression.interpret()</code> is called on <code>andNode</code>.</li>
+<li><code>AndExpression.interpret()</code> evaluates <code>"(" + left.interpret() + " AND " + right.interpret() + ")"</code>.</li>
+<li>It calls <code>left.interpret()</code> on <code>leaf1</code> (a <code>ConditionExpression</code>).</li>
+<li><code>ConditionExpression.interpret()</code> returns <code>"age" + " " + "&gt;" + " '" + "18" + "'"</code> = <code>"age &gt; '18'"</code>.</li>
+<li>Back in <code>AndExpression.interpret()</code>, it calls <code>right.interpret()</code> on <code>orNode</code> (an <code>OrExpression</code>).</li>
+<li><code>OrExpression.interpret()</code> evaluates <code>"(" + left.interpret() + " OR " + right.interpret() + ")"</code>.</li>
+<li>It calls <code>left.interpret()</code> on <code>leaf2</code> → returns <code>"country = 'IN'"</code>.</li>
+<li>It calls <code>right.interpret()</code> on <code>leaf3</code> → returns <code>"country = 'US'"</code>.</li>
+<li><code>OrExpression.interpret()</code> returns <code>"(country = 'IN' OR country = 'US')"</code>.</li>
+<li>Back in <code>AndExpression.interpret()</code>, the full string is assembled: <code>"(" + "age &gt; '18'" + " AND " + "(country = 'IN' OR country = 'US')" + ")"</code>.</li>
+<li><code>AndExpression.interpret()</code> returns <code>"(age &gt; '18' AND (country = 'IN' OR country = 'US'))"</code>.</li>
+<li><code>System.out.println(...)</code> prints that string followed by a newline.</li>
+<li><code>main()</code> returns; the JVM exits.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>(age &gt; '18' AND (country = 'IN' OR country = 'US'))
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># From the project root (offline build using the vendor cache if available)
+mvn -o clean package -pl RealUseCase_Interpreter_Design_Pattern
+
+# Run the entry point
+java -cp target/classes com.realusecase.patterns.InterpreterDesignPattern
+</code></pre>
+<p>Or from the module directory directly:</p>
+<pre><code class="language-bash">cd RealUseCase_Behavioral/RealUseCase_Interpreter_Design_Pattern
+mvn clean package
+java -cp target/classes com.realusecase.patterns.InterpreterDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ol>
+<li><strong>SQL WHERE-clause builder</strong> — exactly the use case demonstrated here; ORM libraries use it internally to build <code>CriteriaQuery</code> trees.</li>
+<li><strong>Rule engines</strong> — business rules like "grant discount if (customer.tier == GOLD AND order.total &gt; 500) OR customer.isVIP == true" map directly to an AND/OR tree of condition nodes.</li>
+<li><strong>Search query parsers</strong> — search engines parse user queries (<code>"java AND (spring OR boot)"</code>) into expression trees and evaluate them against an index.</li>
+<li><strong>Mathematical expression evaluators</strong> — arithmetic parsers build trees of <code>NumberExpression</code>, <code>AddExpression</code>, <code>MultiplyExpression</code>, etc. to compute results.</li>
+<li><strong>Access-control policy engines</strong> — ABAC (Attribute-Based Access Control) systems compose policy rules as trees of attribute conditions joined by AND/OR.</li>
+<li><strong>Configuration filtering</strong> — feature-flag systems evaluate conditions like <code>(env == 'prod' AND region == 'EU')</code> to decide whether to enable a flag.</li>
+<li><strong>Spreadsheet formula engines</strong> — each formula function (SUM, IF, AND, OR) is a non-terminal expression; cell references are terminals.</li>
+<li><strong>Compiler front-ends</strong> — abstract syntax trees (ASTs) are the canonical application of the Interpreter pattern; each AST node type implements an <code>evaluate()</code> or <code>codegen()</code> method.</li>
+</ol>
+</body>
+</html>

@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Observer Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="observer-design-pattern-behavioral">Observer Design Pattern (Behavioral)</h1>
+<blockquote>
+<p>Defines a one-to-many dependency so that when one object changes state, all its dependents are notified and updated automatically.</p>
+</blockquote>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>The Observer pattern decouples the object that holds state (the <strong>Subject / Observable</strong>) from the objects that need to react to state changes (the <strong>Observers</strong>). Instead of every interested party polling for changes, the Subject maintains a registry of Observers and pushes notifications to them. This keeps the Subject unaware of what the Observers do, making it easy to add or remove reactions without touching the Subject's logic.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>In a real data-platform (like Mobius), when a batch of entity instances is deleted — for example, a user bulk-removes customer records — several downstream subsystems must react immediately:</p>
+<ul>
+<li>The <strong>Cohorts</strong> subsystem must re-evaluate any audience segment that included those entity IDs.</li>
+<li>The <strong>Context</strong> subsystem must invalidate or rebuild any cached context that referenced those IDs.</li>
+</ul>
+<p>Without Observer, the deletion service would have to explicitly call the cohorts service and the context service — creating tight coupling. With Observer, the deletion event is the Subject; cohorts and context are independent listeners that register themselves at startup. The deletion service fires one <code>setEntityIds(...)</code> call and has no knowledge of who reacts or how.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>There are three kinds of participants:</p>
+<table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Observable (Subject)</strong></td>
+<td>Keeps a list of observers, lets them register/deregister, and calls <code>update()</code> on all of them when state changes.</td>
+</tr>
+<tr>
+<td><strong>Observer</strong></td>
+<td>Defines a single callback contract (<code>update()</code>) that the Subject will call.</td>
+</tr>
+<tr>
+<td><strong>Concrete Observer</strong></td>
+<td>Implements <code>update()</code> with the specific reaction logic; holds a back-reference to the Subject so it can pull the changed data.</td>
+</tr>
+<tr>
+<td><strong>Concrete Subject</strong></td>
+<td>Implements the Observable interface; adds domain state (<code>entityIds</code>) and triggers <code>notifyObservers()</code> when that state changes.</td>
+</tr>
+<tr>
+<td><strong>Client / Main</strong></td>
+<td>Wires the graph: creates the Subject, instantiates Observers (which self-register), and changes Subject state.</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code>  &lt;&lt;interface&gt;&gt;                       &lt;&lt;interface&gt;&gt;
+  IObservable                          IObserver
+  ─────────────────────                ─────────────
+  + addObserver(IObserver)             + update()
+  + removeObserver(IObserver)               △
+  + notifyObservers()                       │
+         △                      implements │
+         │ implements             ┌─────────┴──────────┐
+         │                       │                    │
+  ┌──────┴──────────────┐  CohortsObserver     ContextObserver
+  │ DeletedInstancesEvent│  ─────────────────   ──────────────
+  │ ─────────────────── │  - event: DeletedI…  - event: DeletedI…
+  │ - observers: List   │  ─────────────────   ──────────────
+  │ - entityIds: List   │  + CohortsObserver() + ContextObserver()
+  │ ─────────────────── │  + update()          + update()
+  │ + addObserver()     │       │                   │
+  │ + removeObserver()  │       └──── holds ref ────┘
+  │ + notifyObservers() │             to Subject
+  │ + setEntityIds()    │
+  │ + getEntityIds()    │
+  └─────────────────────┘
+
+                     ObserverDesignPattern
+                     ─────────────────────
+                     + main(String[])
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>IObserver</code></strong> — The Observer contract; any class that wants to react to Subject state changes implements this interface's single <code>update()</code> method.</li>
+<li><strong><code>IObservable</code></strong> — The Subject contract; any class that wants to act as an event source implements this interface's three management methods.</li>
+<li><strong><code>DeletedInstancesEvent</code></strong> — The Concrete Subject; it stores the list of deleted entity IDs and triggers notifications whenever that list is set.</li>
+<li><strong><code>CohortsObserver</code></strong> — A Concrete Observer; on notification it prints that cohort membership must be re-evaluated for the deleted IDs.</li>
+<li><strong><code>ContextObserver</code></strong> — A Concrete Observer; on notification it prints that contextual data must be re-evaluated for the deleted IDs.</li>
+<li><strong><code>ObserverDesignPattern</code></strong> — The entry point (<code>main</code>); assembles the wiring and fires the triggering event.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="iobserverjava"><code>IObserver.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.observer;
+
+public interface IObserver {
+
+    void update();
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.observer;</code> — Declares that this type belongs to the <code>com.realusecase.patterns.observer</code> package, grouping all observer-side abstractions together and separating them from the observable-side abstractions.</li>
+<li><em>(blank line)</em> — Blank line separating the package declaration from the type declaration, following standard Java formatting conventions.</li>
+<li><code>public interface IObserver {</code> — Opens the declaration of the <code>IObserver</code> interface with <code>public</code> visibility so that any class in any package can implement it; <code>interface</code> keyword means no implementation is provided here — only a contract. The <code>{</code> opens the interface body.</li>
+<li><em>(blank line)</em> — Blank line inside the interface body for visual separation before the method signature.</li>
+<li><code>void update();</code> — Declares the single method of the Observer contract. <code>void</code> means the method produces no return value. <code>update()</code> is the callback name the Subject will invoke; it takes no parameters because observers pull state themselves from their back-reference to the Subject, keeping the interface minimal and generic. The <code>;</code> ends the abstract method declaration (no body needed in an interface method that is not <code>default</code>).</li>
+<li><code>}</code> — Closes the <code>IObserver</code> interface body.</li>
+</ul>
+<hr />
+<h3 id="iobservablejava"><code>IObservable.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.observable;
+
+import com.realusecase.patterns.observer.IObserver;
+
+public interface IObservable {
+
+    void addObserver(IObserver observer);
+
+    void removeObserver(IObserver observer);
+
+    void notifyObservers();
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.observable;</code> — Declares that this type belongs to the <code>com.realusecase.patterns.observable</code> package; the observable-side abstractions live here, distinct from the observer-side package, making the separation of responsibilities clear in the package hierarchy.</li>
+<li><em>(blank line)</em> — Blank separator after the package declaration.</li>
+<li><code>import com.realusecase.patterns.observer.IObserver;</code> — Brings <code>IObserver</code> into scope from its package so it can be referenced as a parameter type in the method signatures below; without this import the compiler would not resolve the name <code>IObserver</code>.</li>
+<li><em>(blank line)</em> — Blank separator between the import block and the type declaration.</li>
+<li><code>public interface IObservable {</code> — Opens the Subject contract interface with <code>public</code> visibility so any class, including those in other packages, can implement it. <code>interface</code> keyword signals a pure contract with no implementation. The <code>{</code> opens the interface body.</li>
+<li><em>(blank line)</em> — Visual separator before the first method.</li>
+<li><code>void addObserver(IObserver observer);</code> — Declares the registration method; a Subject must allow any <code>IObserver</code> to register itself for future notifications. Using the interface type (<code>IObserver</code>) rather than a concrete class means any observer implementation can be registered — this is the "program to an interface" principle in action. The <code>;</code> ends the abstract method declaration.</li>
+<li><em>(blank line)</em> — Visual separator between method declarations.</li>
+<li><code>void removeObserver(IObserver observer);</code> — Declares the deregistration method; a Subject must allow observers to unsubscribe so they stop receiving notifications. This prevents memory leaks and supports dynamic subscription management at runtime. The <code>;</code> ends the declaration.</li>
+<li><em>(blank line)</em> — Visual separator.</li>
+<li><code>void notifyObservers();</code> — Declares the broadcast method; when the Subject's state changes it will iterate its registry and call this, which in turn calls <code>update()</code> on each registered observer. Declaring it in the interface means the contract guarantees this behavior even without specifying how. The <code>;</code> ends the declaration.</li>
+<li><code>}</code> — Closes the <code>IObservable</code> interface body.</li>
+</ul>
+<hr />
+<h3 id="deletedinstanceseventjava"><code>DeletedInstancesEvent.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.observable;
+
+import java.util.ArrayList;
+import java.util.List;
+import com.realusecase.patterns.observer.IObserver;
+
+public class DeletedInstancesEvent implements IObservable {
+
+    private final List&lt;IObserver&gt; observers = new ArrayList&lt;&gt;();
+    private List&lt;String&gt; entityIds;
+
+    @Override
+    public void addObserver(IObserver observer) {
+        observers.add(observer);
+    }
+
+    @Override
+    public void removeObserver(IObserver observer) {
+        observers.remove(observer);
+    }
+
+    @Override
+    public void notifyObservers() {
+        for (IObserver observer : observers) {
+            observer.update();
+        }
+    }
+
+    public void setEntityIds(List&lt;String&gt; entityIds) {
+        this.entityIds = entityIds;
+        notifyObservers();
+    }
+
+    public List&lt;String&gt; getEntityIds() {
+        return entityIds;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.observable;</code> — Declares this class's package as <code>com.realusecase.patterns.observable</code>, placing the Concrete Subject alongside the <code>IObservable</code> interface it implements, making it easy to find all Subject-side code in one package.</li>
+<li><em>(blank line)</em> — Blank separator after the package declaration.</li>
+<li><code>import java.util.ArrayList;</code> — Brings <code>ArrayList</code> into scope from the standard library; this is the concrete <code>List</code> implementation used to store the observer registry, chosen because observer addition and iteration are its most frequent operations and <code>ArrayList</code> handles both efficiently.</li>
+<li><code>import java.util.List;</code> — Brings the <code>List</code> interface into scope; both the observer registry and the <code>entityIds</code> field are typed as <code>List</code> rather than <code>ArrayList</code>, following the "program to an interface" principle so the implementation can be swapped without changing field declarations.</li>
+<li><code>import com.realusecase.patterns.observer.IObserver;</code> — Brings <code>IObserver</code> into scope from the observer package; needed because this class stores a <code>List&lt;IObserver&gt;</code> and calls <code>observer.update()</code>.</li>
+<li><em>(blank line)</em> — Blank separator before the class declaration.</li>
+<li><code>public class DeletedInstancesEvent implements IObservable {</code> — Opens the Concrete Subject class with <code>public</code> visibility so the main class can instantiate it. <code>implements IObservable</code> means this class must provide concrete bodies for all three methods declared in <code>IObservable</code>, and it can be passed anywhere an <code>IObservable</code> reference is expected. The <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — Visual separator before field declarations.</li>
+<li><code>private final List&lt;IObserver&gt; observers = new ArrayList&lt;&gt;();</code> — Declares and immediately initialises the observer registry. <code>private</code> restricts direct access to this field — only methods of this class can modify the list. <code>final</code> means the reference <code>observers</code> can never be reassigned to a different list object after initialisation (the list's contents can still change); this prevents accidental replacement of the registry. <code>List&lt;IObserver&gt;</code> types the variable against the interface so it is polymorphic. <code>new ArrayList&lt;&gt;()</code> creates the backing storage; the diamond <code>&lt;&gt;</code> lets the compiler infer the type argument from the left-hand side. The registry starts empty and grows as observers register.</li>
+<li><code>private List&lt;String&gt; entityIds;</code> — Declares the domain state field that this Subject carries. <code>private</code> encapsulates the data; it can only be changed through <code>setEntityIds</code>. <code>List&lt;String&gt;</code> represents a set of entity identifiers (UUIDs or string keys) that were deleted. It starts as <code>null</code> and is set when a deletion event occurs.</li>
+<li><em>(blank line)</em> — Visual separator before method definitions.</li>
+<li><code>@Override</code> — Tells the compiler to verify that the immediately following method signature genuinely overrides a method from <code>IObservable</code>; if the signature doesn't match, the compiler emits an error rather than silently creating an unrelated new method. This is a correctness guard.</li>
+<li><code>public void addObserver(IObserver observer) {</code> — Opens the implementation of <code>IObservable.addObserver</code>. <code>public</code> is required to match the interface contract. <code>IObserver observer</code> is the incoming observer reference to register. The <code>{</code> opens the method body.</li>
+<li><code>observers.add(observer);</code> — Appends the given observer to the registry list. From this point on, whenever <code>notifyObservers()</code> runs, this observer's <code>update()</code> will be called.</li>
+<li><code>}</code> — Closes the <code>addObserver</code> method body.</li>
+<li><em>(blank line)</em> — Visual separator.</li>
+<li><code>@Override</code> — Same compiler-checked override annotation for the next method.</li>
+<li><code>public void removeObserver(IObserver observer) {</code> — Opens the implementation of <code>IObservable.removeObserver</code>. <code>public</code> matches the interface. <code>IObserver observer</code> is the reference to deregister. The <code>{</code> opens the body.</li>
+<li><code>observers.remove(observer);</code> — Removes the first occurrence of the given reference from the registry list using reference equality. After this call, the observer will no longer receive notifications. <code>ArrayList.remove(Object)</code> does nothing if the reference is not found, so this is safe to call even with an unregistered observer.</li>
+<li><code>}</code> — Closes <code>removeObserver</code>.</li>
+<li><em>(blank line)</em> — Visual separator.</li>
+<li><code>@Override</code> — Compiler-checked override annotation for <code>notifyObservers</code>.</li>
+<li><code>public void notifyObservers() {</code> — Opens the broadcast implementation. <code>public</code> matches the interface. The <code>{</code> opens the body.</li>
+<li><code>for (IObserver observer : observers) {</code> — Enhanced for-loop (for-each) iterating over every entry in the <code>observers</code> registry. <code>IObserver observer</code> is the loop variable typed against the interface so every registered concrete type is handled uniformly. The <code>{</code> opens the loop body.</li>
+<li><code>observer.update();</code> — Calls the <code>update()</code> callback on each registered observer via dynamic dispatch; the JVM resolves which concrete <code>update()</code> to call at runtime based on the actual type behind the <code>IObserver</code> reference. This is the core notification mechanism.</li>
+<li><code>}</code> — Closes the for-each loop body.</li>
+<li><code>}</code> — Closes the <code>notifyObservers</code> method body.</li>
+<li><em>(blank line)</em> — Visual separator.</li>
+<li><code>public void setEntityIds(List&lt;String&gt; entityIds) {</code> — Opens the domain state setter — the method that represents "a deletion event has occurred". <code>public</code> so the main class (or any service) can call it. <code>List&lt;String&gt; entityIds</code> is the list of deleted entity identifier strings. The <code>{</code> opens the method body. This method is intentionally not part of <code>IObservable</code> because it is domain-specific behavior, not part of the generic observer-management contract.</li>
+<li><code>this.entityIds = entityIds;</code> — Assigns the incoming list to the instance field. The <code>this.</code> qualifier disambiguates the instance field from the parameter, which share the same name. State is stored first before notification so that observers reading <code>getEntityIds()</code> inside <code>update()</code> see the new value.</li>
+<li><code>notifyObservers();</code> — Immediately broadcasts the state change to all registered observers. This is the coupling point: setting state and notifying happen atomically in one public call, ensuring no observer ever misses an update.</li>
+<li><code>}</code> — Closes <code>setEntityIds</code>.</li>
+<li><em>(blank line)</em> — Visual separator.</li>
+<li><code>public List&lt;String&gt; getEntityIds() {</code> — Opens the state getter. <code>public</code> so registered observers can call it from their <code>update()</code> implementations to pull the new data. <code>List&lt;String&gt;</code> is the return type. The <code>{</code> opens the method body.</li>
+<li><code>return entityIds;</code> — Returns the current value of the <code>entityIds</code> field (could be <code>null</code> if <code>setEntityIds</code> has never been called, but in the normal flow it is always set before observers call this). Observers use this to know which entities were deleted.</li>
+<li><code>}</code> — Closes <code>getEntityIds</code>.</li>
+<li><code>}</code> — Closes the <code>DeletedInstancesEvent</code> class body.</li>
+</ul>
+<hr />
+<h3 id="iobserverjava-already-shown-above-in-its-section"><code>IObserver.java</code> (already shown above in its section)</h3>
+<p><em>(Covered above.)</em></p>
+<hr />
+<h3 id="cohortsobserverjava"><code>CohortsObserver.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.observer.concret;
+
+import com.realusecase.patterns.observable.DeletedInstancesEvent;
+import com.realusecase.patterns.observer.IObserver;
+
+public class CohortsObserver implements IObserver {
+
+    private final DeletedInstancesEvent event;
+
+    public CohortsObserver(DeletedInstancesEvent event) {
+        this.event = event;
+        event.addObserver(this);
+    }
+
+    @Override
+    public void update() {
+        System.out.println(&quot;cohorts re-evaluated for deleted: &quot; + event.getEntityIds());
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.observer.concret;</code> — Declares this class's package as <code>com.realusecase.patterns.observer.concret</code>; all concrete observer implementations live here, grouped under the observer package hierarchy to make the layering (<code>observer</code> → <code>observer.concret</code>) visible. Note: "concret" is a deliberate shortening of "concrete" used as the package name.</li>
+<li><em>(blank line)</em> — Blank separator after the package declaration.</li>
+<li><code>import com.realusecase.patterns.observable.DeletedInstancesEvent;</code> — Brings <code>DeletedInstancesEvent</code> into scope; needed because this observer holds a typed back-reference to the Concrete Subject so it can call <code>getEntityIds()</code> to pull the changed data when notified.</li>
+<li><code>import com.realusecase.patterns.observer.IObserver;</code> — Brings <code>IObserver</code> into scope so this class can declare that it implements the Observer contract.</li>
+<li><em>(blank line)</em> — Blank separator before the class declaration.</li>
+<li><code>public class CohortsObserver implements IObserver {</code> — Opens the Concrete Observer for the cohorts subsystem. <code>public</code> so it can be instantiated from the main class. <code>implements IObserver</code> commits this class to providing a concrete <code>update()</code> body. The <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — Visual separator before the field declaration.</li>
+<li><code>private final DeletedInstancesEvent event;</code> — Declares the back-reference to the Concrete Subject. <code>private</code> encapsulates it — nothing outside this class needs to touch it. <code>final</code> means the reference is set once in the constructor and never changed, making the observer's binding to its Subject stable for its entire lifetime. Typed as <code>DeletedInstancesEvent</code> (not just <code>IObservable</code>) because the observer needs to call <code>getEntityIds()</code>, a domain method not declared in <code>IObservable</code>.</li>
+<li><em>(blank line)</em> — Visual separator.</li>
+<li><code>public CohortsObserver(DeletedInstancesEvent event) {</code> — Opens the constructor. <code>public</code> so it can be called from any package. The parameter <code>event</code> receives the Subject instance to watch. The <code>{</code> opens the constructor body. This constructor doubles as both "store the Subject" and "register with the Subject" in one step.</li>
+<li><code>this.event = event;</code> — Stores the incoming Subject reference in the instance field. <code>this.event</code> is the field; <code>event</code> is the parameter; the <code>this.</code> prefix disambiguates them since they share the same name.</li>
+<li><code>event.addObserver(this);</code> — Self-registers with the Subject by passing <code>this</code> (the newly created observer) as the argument to <code>addObserver</code>. This ensures that as soon as the object exists, it is enrolled in the notification list — the caller in <code>main</code> does not have to remember to call <code>addObserver</code> separately, reducing wiring errors.</li>
+<li><code>}</code> — Closes the constructor body.</li>
+<li><em>(blank line)</em> — Visual separator.</li>
+<li><code>@Override</code> — Compiler-verified annotation asserting that the following method correctly overrides <code>IObserver.update()</code>.</li>
+<li><code>public void update() {</code> — Opens the concrete reaction logic that runs whenever the Subject fires <code>notifyObservers()</code>. <code>public</code> matches the interface contract. The <code>{</code> opens the method body.</li>
+<li><code>System.out.println("cohorts re-evaluated for deleted: " + event.getEntityIds());</code> — Prints the cohorts-subsystem reaction to standard output. <code>System.out</code> is the standard output stream. <code>println</code> writes the string followed by a newline. The message <code>"cohorts re-evaluated for deleted: "</code> is a human-readable label for the action. <code>+ event.getEntityIds()</code> calls <code>getEntityIds()</code> on the back-referenced Subject to retrieve the current list of deleted entity IDs, then Java's <code>+</code> operator concatenates their <code>toString()</code> representation (e.g., <code>[e1, e2]</code>) to the label string. This is the "pull" model: the observer asks the Subject for updated data rather than receiving it as a parameter.</li>
+<li><code>}</code> — Closes the <code>update</code> method body.</li>
+<li><code>}</code> — Closes the <code>CohortsObserver</code> class body.</li>
+</ul>
+<hr />
+<h3 id="contextobserverjava"><code>ContextObserver.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.observer.concret;
+
+import com.realusecase.patterns.observable.DeletedInstancesEvent;
+import com.realusecase.patterns.observer.IObserver;
+
+public class ContextObserver implements IObserver {
+
+    private final DeletedInstancesEvent event;
+
+    public ContextObserver(DeletedInstancesEvent event) {
+        this.event = event;
+        event.addObserver(this);
+    }
+
+    @Override
+    public void update() {
+        System.out.println(&quot;context re-evaluated for deleted: &quot; + event.getEntityIds());
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.observer.concret;</code> — Same concrete-observer package as <code>CohortsObserver</code>; groups both Concrete Observer implementations together.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>import com.realusecase.patterns.observable.DeletedInstancesEvent;</code> — Brings <code>DeletedInstancesEvent</code> into scope for the typed back-reference field and the <code>getEntityIds()</code> call.</li>
+<li><code>import com.realusecase.patterns.observer.IObserver;</code> — Brings the Observer contract interface into scope so this class can declare it implements <code>IObserver</code>.</li>
+<li><em>(blank line)</em> — Blank separator before the class declaration.</li>
+<li><code>public class ContextObserver implements IObserver {</code> — Opens the Concrete Observer for the context subsystem. Identical structure to <code>CohortsObserver</code> but with context-specific behavior in <code>update()</code>. The <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — Visual separator.</li>
+<li><code>private final DeletedInstancesEvent event;</code> — Typed back-reference to the Concrete Subject. <code>private</code> and <code>final</code> for the same reasons as in <code>CohortsObserver</code>: encapsulation and immutability of the binding.</li>
+<li><em>(blank line)</em> — Visual separator.</li>
+<li><code>public ContextObserver(DeletedInstancesEvent event) {</code> — Constructor accepting the Subject. <code>public</code> for external instantiation. The <code>{</code> opens the constructor body.</li>
+<li><code>this.event = event;</code> — Stores the Subject reference. <code>this.event</code> is the field; the unqualified <code>event</code> is the parameter.</li>
+<li><code>event.addObserver(this);</code> — Self-registers with the Subject. This is the same self-registration pattern as <code>CohortsObserver</code> — constructing the observer automatically enlists it, so the caller only needs to instantiate it.</li>
+<li><code>}</code> — Closes the constructor body.</li>
+<li><em>(blank line)</em> — Visual separator.</li>
+<li><code>@Override</code> — Compiler-verified override annotation.</li>
+<li><code>public void update() {</code> — Opens the reaction method called by the Subject when state changes. <code>public</code> matches the interface contract. The <code>{</code> opens the method body.</li>
+<li><code>System.out.println("context re-evaluated for deleted: " + event.getEntityIds());</code> — Prints the context-subsystem reaction to standard output. The label <code>"context re-evaluated for deleted: "</code> identifies this as the context observer's action. <code>event.getEntityIds()</code> retrieves the freshly set entity ID list from the Subject via the back-reference; its <code>toString()</code> (e.g. <code>[e1, e2]</code>) is appended by the <code>+</code> operator and the whole string is written to stdout with a trailing newline.</li>
+<li><code>}</code> — Closes the <code>update</code> method body.</li>
+<li><code>}</code> — Closes the <code>ContextObserver</code> class body.</li>
+</ul>
+<hr />
+<h3 id="observerdesignpatternjava"><code>ObserverDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import java.util.Arrays;
+import com.realusecase.patterns.observable.DeletedInstancesEvent;
+import com.realusecase.patterns.observer.concret.CohortsObserver;
+import com.realusecase.patterns.observer.concret.ContextObserver;
+
+public class ObserverDesignPattern {
+
+    public static void main(String[] args) {
+        DeletedInstancesEvent event = new DeletedInstancesEvent();
+        new CohortsObserver(event);
+        new ContextObserver(event);
+        event.setEntityIds(Arrays.asList(&quot;e1&quot;, &quot;e2&quot;));
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — Declares this class's package as the root <code>com.realusecase.patterns</code> package, making it the top-level entry point for the demo that sits above both the <code>observable</code> and <code>observer</code> sub-packages.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>import java.util.Arrays;</code> — Brings <code>Arrays</code> from the standard library into scope; used below to create a fixed-size <code>List</code> from varargs via <code>Arrays.asList(...)</code>, which is the most concise way to build a small inline list without <code>new ArrayList</code> boilerplate.</li>
+<li><code>import com.realusecase.patterns.observable.DeletedInstancesEvent;</code> — Brings the Concrete Subject into scope so it can be instantiated.</li>
+<li><code>import com.realusecase.patterns.observer.concret.CohortsObserver;</code> — Brings <code>CohortsObserver</code> into scope so it can be instantiated.</li>
+<li><code>import com.realusecase.patterns.observer.concret.ContextObserver;</code> — Brings <code>ContextObserver</code> into scope so it can be instantiated.</li>
+<li><em>(blank line)</em> — Blank separator before the class declaration.</li>
+<li><code>public class ObserverDesignPattern {</code> — Opens the entry-point class. <code>public</code> is required for the JVM launcher to find and run it. The name reflects the pattern being demonstrated. The <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — Visual separator.</li>
+<li><code>public static void main(String[] args) {</code> — The JVM entry point. <code>public</code> so the JVM can call it. <code>static</code> so it runs without needing an instance of <code>ObserverDesignPattern</code>. <code>void</code> because the JVM discards the return value. <code>String[] args</code> receives any command-line arguments (unused here). The <code>{</code> opens the method body.</li>
+<li><code>DeletedInstancesEvent event = new DeletedInstancesEvent();</code> — Creates the Concrete Subject. <code>DeletedInstancesEvent</code> typed local variable named <code>event</code> holds the reference. <code>new DeletedInstancesEvent()</code> invokes the default (compiler-generated) constructor, which initialises <code>observers</code> to an empty <code>ArrayList</code> and leaves <code>entityIds</code> as <code>null</code>. At this point no observers are registered.</li>
+<li><code>new CohortsObserver(event);</code> — Instantiates a <code>CohortsObserver</code>, passing the Subject. The constructor body stores the reference and calls <code>event.addObserver(this)</code>, so after this line the Subject's <code>observers</code> list contains one entry: the <code>CohortsObserver</code>. The local variable is discarded (the reference is kept alive inside the observer's own <code>event</code> field and inside the Subject's <code>observers</code> list).</li>
+<li><code>new ContextObserver(event);</code> — Instantiates a <code>ContextObserver</code> in the same way. Its constructor calls <code>event.addObserver(this)</code>, appending itself to the Subject's registry. After this line <code>observers</code> contains two entries: <code>[CohortsObserver, ContextObserver]</code>.</li>
+<li><code>event.setEntityIds(Arrays.asList("e1", "e2"));</code> — Triggers the domain event. <code>Arrays.asList("e1", "e2")</code> builds a fixed-size <code>List&lt;String&gt;</code> containing the two deleted entity IDs <code>"e1"</code> and <code>"e2"</code>. <code>setEntityIds(...)</code> stores the list in the Subject's <code>entityIds</code> field and then immediately calls <code>notifyObservers()</code>. That call iterates <code>observers</code> in insertion order and calls <code>update()</code> on each: first <code>CohortsObserver.update()</code>, then <code>ContextObserver.update()</code>.</li>
+<li><code>}</code> — Closes the <code>main</code> method body.</li>
+<li><code>}</code> — Closes the <code>ObserverDesignPattern</code> class body.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why the Observer pattern here</strong><br />
+A deletion event affects multiple independent subsystems (cohorts, context — potentially audit, search indices, etc.). Hardcoding calls to each subsystem inside the deletion service creates tight coupling: every new subsystem requires modifying the deletion code. Observer inverts this: new reactions are added by creating a new <code>IObserver</code> implementation and registering it, with zero changes to <code>DeletedInstancesEvent</code>.</p>
+<p><strong>Why <code>IObservable</code> and <code>IObserver</code> are separate interfaces</strong><br />
+Keeping them in separate packages (<code>observable</code> vs <code>observer</code>) and separate files means neither side depends on the other's internals. The Subject only knows about <code>IObserver</code>; the Observer only knows about <code>IObservable</code> (indirectly via the concrete type for the pull). This minimises recompilation ripple.</p>
+<p><strong>Why <code>DeletedInstancesEvent</code> is typed as Concrete Subject in observers</strong><br />
+The observers need to call <code>getEntityIds()</code>, a domain method that is not part of the <code>IObservable</code> interface (which intentionally contains only subscription management). Typing the back-reference as <code>DeletedInstancesEvent</code> gives direct access to the domain getter. The trade-off is that observers are coupled to this specific Subject class; acceptable here because cohort and context observers are specifically designed for deletion events.</p>
+<p><strong>Why self-registration in constructors</strong><br />
+Both concrete observers call <code>event.addObserver(this)</code> inside their constructors. This is a convenience pattern: the caller only has to <code>new CohortsObserver(event)</code> to get a fully wired observer. The downside is that <code>this</code> escapes the constructor before the object is fully initialised — safe here because nothing reads the observer's state during registration, but it is a subtle threading concern in concurrent contexts.</p>
+<p><strong>Why <code>observers</code> is <code>private final</code></strong><br />
+<code>private</code> ensures no external class can bypass <code>addObserver</code>/<code>removeObserver</code> to mutate the registry directly. <code>final</code> prevents accidental reassignment of the list reference, which would silently break all existing registrations.</p>
+<p><strong>Why <code>setEntityIds</code> triggers <code>notifyObservers</code> atomically</strong><br />
+Calling <code>notifyObservers()</code> at the end of <code>setEntityIds</code> guarantees that every observer that reads <code>getEntityIds()</code> inside <code>update()</code> sees the new list. If notification were left to the caller, it would be easy to forget, leading to stale-data bugs.</p>
+<p><strong>Trade-offs</strong></p>
+<table>
+<thead>
+<tr>
+<th>Concern</th>
+<th>Consequence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Observers hold a reference to Subject</td>
+<td>Prevents garbage collection of the Subject; deregistration is important in long-lived systems</td>
+</tr>
+<tr>
+<td>Synchronous notification</td>
+<td><code>notifyObservers</code> blocks until all <code>update()</code> calls return; a slow observer delays subsequent ones</td>
+</tr>
+<tr>
+<td>No event type discrimination</td>
+<td>All observers receive every notification; adding multiple event types requires separate <code>IObservable</code> instances or an event parameter on <code>update()</code></td>
+</tr>
+<tr>
+<td>Pull model</td>
+<td>Observers call <code>getEntityIds()</code> themselves; if the Subject mutates state again before an observer pulls, it sees the newer value (not an issue here but a concern in concurrent code)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when <code>main()</code> runs)</h2>
+<ol>
+<li><code>new DeletedInstancesEvent()</code> is called.</li>
+<li><code>observers</code> field is initialised to an empty <code>ArrayList</code>.</li>
+<li>
+<p><code>entityIds</code> field is <code>null</code>.</p>
+</li>
+<li>
+<p><code>new CohortsObserver(event)</code> is called.</p>
+</li>
+<li><code>CohortsObserver</code> constructor runs.</li>
+<li><code>this.event = event</code> — stores the Subject reference.</li>
+<li>
+<p><code>event.addObserver(this)</code> — calls <code>DeletedInstancesEvent.addObserver(cohortsObserverRef)</code>.</p>
+<ul>
+<li><code>observers.add(cohortsObserverRef)</code> — list is now <code>[CohortsObserver]</code>.</li>
+</ul>
+</li>
+<li>
+<p><code>new ContextObserver(event)</code> is called.</p>
+</li>
+<li><code>ContextObserver</code> constructor runs.</li>
+<li><code>this.event = event</code> — stores the Subject reference.</li>
+<li>
+<p><code>event.addObserver(this)</code> — calls <code>DeletedInstancesEvent.addObserver(contextObserverRef)</code>.</p>
+<ul>
+<li><code>observers.add(contextObserverRef)</code> — list is now <code>[CohortsObserver, ContextObserver]</code>.</li>
+</ul>
+</li>
+<li>
+<p><code>event.setEntityIds(Arrays.asList("e1", "e2"))</code> is called.</p>
+</li>
+<li><code>Arrays.asList("e1", "e2")</code> constructs the list <code>["e1", "e2"]</code>.</li>
+<li><code>this.entityIds = ["e1", "e2"]</code> — state is stored.</li>
+<li><code>notifyObservers()</code> is called.<ul>
+<li>Loop iteration 1: <code>observer</code> = <code>CohortsObserver</code>.</li>
+<li><code>cohortsObserver.update()</code> is called.</li>
+<li><code>event.getEntityIds()</code> returns <code>["e1", "e2"]</code>.</li>
+<li>Prints: <code>cohorts re-evaluated for deleted: [e1, e2]</code></li>
+<li>Loop iteration 2: <code>observer</code> = <code>ContextObserver</code>.</li>
+<li><code>contextObserver.update()</code> is called.</li>
+<li><code>event.getEntityIds()</code> returns <code>["e1", "e2"]</code>.</li>
+<li>Prints: <code>context re-evaluated for deleted: [e1, e2]</code></li>
+</ul>
+</li>
+<li>Loop ends, <code>notifyObservers()</code> returns.</li>
+<li>
+<p><code>setEntityIds</code> returns.</p>
+</li>
+<li>
+<p><code>main</code> returns; program exits.</p>
+</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>cohorts re-evaluated for deleted: [e1, e2]
+context re-evaluated for deleted: [e1, e2]
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># From the project root (RealUseCase_Observer_Design_Pattern/)
+mvn -o clean package
+
+java -cp target/classes com.realusecase.patterns.ObserverDesignPattern
+</code></pre>
+<p>If the offline Maven repository is set up via the vendor tarball and local <code>settings.xml</code> (as per project conventions), add <code>-s /path/to/settings.xml</code>:</p>
+<pre><code class="language-bash">mvn -o -s /path/to/settings.xml clean package
+java -cp target/RealUseCase_Observer_Design_Pattern-0.0.1-SNAPSHOT.jar \
+     com.realusecase.patterns.ObserverDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ol>
+<li>
+<p><strong>Stock ticker / market feed</strong> — A price feed (Subject) holds the current price; multiple UI widgets (chart, order book, portfolio summary) are Observers that redraw whenever the price updates.</p>
+</li>
+<li>
+<p><strong>DOM event system</strong> — A browser button (Subject) fires click events; multiple registered handler functions (Observers) react independently (e.g., validate form, log analytics, enable submit button).</p>
+</li>
+<li>
+<p><strong>Microservice event bus</strong> — A Kafka topic acts as Subject; multiple consumer services (audit, billing, notification) subscribe independently. Observer formalises this decoupling in-process before externalising to a message broker.</p>
+</li>
+<li>
+<p><strong>Cache invalidation</strong> — A product catalog service (Subject) broadcasts changes; a CDN cache observer, a search-index observer, and a recommendation-engine observer each invalidate or rebuild their caches on receipt.</p>
+</li>
+<li>
+<p><strong>IoT sensor network</strong> — A temperature sensor (Subject) broadcasts readings; multiple alert observers (threshold breach, trend analyser, data logger) react to each reading without the sensor knowing anything about downstream consumers.</p>
+</li>
+<li>
+<p><strong>User presence / online status</strong> — A session manager (Subject) fires login/logout events; a "who's online" widget observer, a notification-routing observer, and an audit-log observer each handle the event in their own way.</p>
+</li>
+<li>
+<p><strong>Model-View-Controller (MVC) frameworks</strong> — The Model is the Subject; multiple Views are Observers. When the Model data changes (e.g., a form field), all bound views update automatically — the core mechanism behind data-binding in frameworks like Angular, React (via state), and JavaFX properties.</p>
+</li>
+</ol>
+</body>
+</html>

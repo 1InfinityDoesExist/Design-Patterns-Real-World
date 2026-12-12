@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+	<parent>
+		<groupId>com.realusecase.patterns</groupId>
+		<artifactId>RealUseCase_Patterns</artifactId>
+		<version>0.0.1-SNAPSHOT</version>
+		<relativePath>../pom.xml</relativePath>
+	</parent>
+	<artifactId>RealUseCase_Behavioral</artifactId>
+	<packaging>pom</packaging>
+	<name>RealUseCase_Behavioral</name>
+	<modules>
+		<module>RealUseCase_Chain_Of_Responsibility_Design_Pattern</module>
+		<module>RealUseCase_Interpreter_Design_Pattern</module>
+		<module>RealUseCase_Iterator_Design_Pattern</module>
+		<module>RealUseCase_Mediator_Design_Pattern</module>
+		<module>RealUseCase_Memento_Design_Pattern</module>
+		<module>RealUseCase_Observer_Design_Pattern</module>
+		<module>RealUseCase_Strategy_Design_Pattern</module>
+		<module>RealUseCase_Template_Method_Design_Pattern</module>
+		<module>RealUseCase_Visitor_Design_Pattern</module>
+		<module>RealUseCase_Command_Design_Pattern</module>
+		<module>RealUseCase_State_Design_Pattern</module>
+	</modules>
+</project>

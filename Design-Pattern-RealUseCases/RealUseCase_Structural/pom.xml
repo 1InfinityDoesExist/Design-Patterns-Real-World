@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+	<parent>
+		<groupId>com.realusecase.patterns</groupId>
+		<artifactId>RealUseCase_Patterns</artifactId>
+		<version>0.0.1-SNAPSHOT</version>
+		<relativePath>../pom.xml</relativePath>
+	</parent>
+	<artifactId>RealUseCase_Structural</artifactId>
+	<packaging>pom</packaging>
+	<name>RealUseCase_Structural</name>
+	<modules>
+		<module>RealUseCase_Adapter_Design_Pattern</module>
+		<module>RealUseCase_Bridge_Design_Pattern</module>
+		<module>RealUseCase_Composite_Design_Pattern</module>
+		<module>RealUseCase_Decorator_Design_Pattern</module>
+		<module>RealUseCase_Facade_Design_Pattern</module>
+		<module>RealUseCase_Flyweight_Design_Pattern</module>
+		<module>RealUseCase_Proxy_Design_Pattern</module>
+	</modules>
+</project>

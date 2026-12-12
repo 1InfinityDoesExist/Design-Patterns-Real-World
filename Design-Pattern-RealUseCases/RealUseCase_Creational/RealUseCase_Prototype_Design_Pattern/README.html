@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Prototype Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="prototype-design-pattern-creational">Prototype Design Pattern (Creational)</h1>
+<p>Clone an existing object without coupling the caller to its concrete class, and without paying the full construction cost a second time.</p>
+<h2 id="intent">Intent</h2>
+<p>Object creation is sometimes expensive or complex — the object may require database reads, network calls, or deep configuration to initialise. The Prototype pattern solves this by letting an already-initialised object copy itself on demand. The caller asks the object for a clone; it never calls <code>new</code> directly, and it never needs to know the concrete type of what it is copying. Every clone starts life as an exact, independent replica of the prototype, which the caller can then mutate safely without touching the original.</p>
+<h2 id="how-it-mirrors-production-code-realusecase">How it mirrors production code (RealUseCase)</h2>
+<p>In a data-platform or ETL context, an <code>EntitySchema</code> describes the columns/attributes of a database table or API payload. When a new tenant or a new pipeline variant needs a schema that is 95 % identical to an existing one, constructing it from scratch means re-parsing, re-validating, and re-wiring every attribute. Instead, the platform calls <code>CloningService.clone(existingSchema)</code> to get an independent copy, adds the one or two new attributes it needs, and leaves the original schema completely untouched. This is exactly what the <code>main()</code> method demonstrates — a copy of <code>schema-1</code> is enriched with a <code>phone</code> field while the original keeps only <code>name</code> and <code>email</code>.</p>
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<ol>
+<li>The <strong>Prototype</strong> (the cloneable object) provides a method — here <code>cloneSchema()</code> — that knows how to copy itself correctly, including performing a deep copy of any mutable internal state.</li>
+<li>A <strong>Client</strong> asks a <strong>Cloning Service / Registry</strong> to produce a copy of a prototype. The client never calls <code>new EntitySchema(...)</code> when duplicating.</li>
+<li>The service delegates to the prototype's own copy method, which returns a new, fully independent instance.</li>
+<li>The caller mutates the clone freely; the original is not affected.</li>
+</ol>
+<p>The key invariant: <strong>the clone's mutable fields must be independent from the original's</strong> — hence the <code>new ArrayList&lt;&gt;(attributes)</code> inside <code>cloneSchema()</code> rather than a simple field assignment.</p>
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code> +--------------------------+          uses          +---------------------+
+ | PrototypeDesignPattern   |----------------------&gt;| CloningService      |
+ |  (main entry point)      |                       |  -INSTANCE          |
+ +--------------------------+                       |  +getInstance()     |
+            |                                       |  +clone(EntitySchema)|
+            |creates                                +----------+----------+
+            v                                                  |
+ +--------------------------+    cloneSchema()                 |
+ |      EntitySchema        |&lt;---------------------------------+
+ |  -schemaId: String       |
+ |  -attributes: List&lt;Str&gt;  |
+ |  +cloneSchema()          |  returns new EntitySchema (deep copy)
+ |  +getSchemaId()          |
+ |  +getAttributes()        |
+ +--------------------------+
+</code></pre>
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>EntitySchema</code></strong> — the Prototype. Holds the data to be copied and is solely responsible for producing a correctly deep-copied clone of itself via <code>cloneSchema()</code>.</li>
+<li><strong><code>CloningService</code></strong> — the Prototype Registry / Factory. A singleton that mediates all cloning requests; decouples callers from having to call <code>cloneSchema()</code> directly.</li>
+<li><strong><code>PrototypeDesignPattern</code></strong> — the Client / entry point. Creates an original schema, obtains a clone through <code>CloningService</code>, mutates the clone, and proves the original is untouched.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="entityschemajava"><code>EntitySchema.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.prototype;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class EntitySchema {
+
+    private String schemaId;
+    private List&lt;String&gt; attributes;
+
+    public EntitySchema(String schemaId, List&lt;String&gt; attributes) {
+        this.schemaId = schemaId;
+        this.attributes = attributes;
+    }
+
+    public EntitySchema cloneSchema() {
+        return new EntitySchema(schemaId, new ArrayList&lt;&gt;(attributes));
+    }
+
+    public String getSchemaId() {
+        return schemaId;
+    }
+
+    public List&lt;String&gt; getAttributes() {
+        return attributes;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.prototype;</code> — declares that this compilation unit belongs to the <code>com.realusecase.patterns.prototype</code> package; required so the Java compiler and class-loader can resolve references to it from other packages.</li>
+<li><em>(blank line)</em> — visual separator between the package declaration and import statements.</li>
+<li><code>import java.util.ArrayList;</code> — brings <code>ArrayList</code> into scope so it can be referred to by simple name rather than the fully-qualified <code>java.util.ArrayList</code>; needed inside <code>cloneSchema()</code> to create the defensive copy.</li>
+<li><code>import java.util.List;</code> — brings the <code>List</code> interface into scope; used as the declared type of <code>attributes</code> and the parameter/return type of <code>getAttributes()</code> to program to an interface rather than a concrete type.</li>
+<li><em>(blank line)</em> — visual separator between imports and class declaration.</li>
+<li><code>public class EntitySchema {</code> — begins the public class declaration; <code>public</code> makes it accessible from outside its package (both <code>CloningService</code> and the main class need it); the opening brace starts the class body.</li>
+<li><em>(blank line)</em> — visual whitespace inside the class body for readability.</li>
+<li><code>private String schemaId;</code> — declares <code>schemaId</code> as a <code>private</code> instance field of type <code>String</code>; <code>private</code> enforces encapsulation so that the field can only be read through the getter, not modified externally after construction.</li>
+<li><code>private List&lt;String&gt; attributes;</code> — declares <code>attributes</code> as a <code>private</code> instance field that is a list of strings; <code>private</code> again enforces encapsulation; declared as <code>List</code> (interface) rather than <code>ArrayList</code> (implementation) to keep the internal representation flexible.</li>
+<li><em>(blank line)</em> — whitespace separating fields from methods.</li>
+<li><code>public EntitySchema(String schemaId, List&lt;String&gt; attributes) {</code> — the sole constructor, <code>public</code> so callers in other packages can instantiate the class; accepts a schema identifier and the list of attribute names; the opening brace starts the constructor body.</li>
+<li><code>this.schemaId = schemaId;</code> — assigns the constructor parameter <code>schemaId</code> to the instance field <code>this.schemaId</code>; the <code>this.</code> qualifier is required because the parameter and field share the same name.</li>
+<li><code>this.attributes = attributes;</code> — assigns the passed-in list reference to the instance field; note this is a <strong>shallow</strong> assignment — the field points to whatever list the caller passed; the deep copy is intentionally deferred to <code>cloneSchema()</code>, not the constructor, so the caller retains control over the original list.</li>
+<li><code>}</code> — closes the constructor body.</li>
+<li><em>(blank line)</em> — whitespace between constructor and first method.</li>
+<li><code>public EntitySchema cloneSchema() {</code> — the <strong>Prototype copy method</strong>; <code>public</code> so <code>CloningService</code> can invoke it; returns a new <code>EntitySchema</code> instance; named <code>cloneSchema()</code> rather than overriding <code>Object.clone()</code> to avoid the checked <code>CloneNotSupportedException</code> and the requirement to implement <code>Cloneable</code>, making the API cleaner.</li>
+<li><code>return new EntitySchema(schemaId, new ArrayList&lt;&gt;(attributes));</code> — constructs and immediately returns the clone; <code>schemaId</code> is a <code>String</code>, which is immutable in Java, so it is safe to share the same reference between the original and the clone without risk of mutation; <code>new ArrayList&lt;&gt;(attributes)</code> performs the <strong>deep copy of the mutable field</strong> — it creates a brand-new <code>ArrayList</code> pre-populated with the same elements as the original, so mutations to the clone's list (like adding <code>"phone"</code>) will not affect the original's list. This line is the core of the entire pattern.</li>
+<li><code>}</code> — closes the <code>cloneSchema()</code> method body.</li>
+<li><em>(blank line)</em> — whitespace between methods.</li>
+<li><code>public String getSchemaId() {</code> — begins the getter for the <code>schemaId</code> field; <code>public</code> so external callers can read the ID without breaking encapsulation; the opening brace starts the method body.</li>
+<li><code>return schemaId;</code> — returns the value of the <code>schemaId</code> field; <code>String</code> is immutable so returning it directly is safe.</li>
+<li><code>}</code> — closes the <code>getSchemaId()</code> method body.</li>
+<li><em>(blank line)</em> — whitespace between methods.</li>
+<li><code>public List&lt;String&gt; getAttributes() {</code> — begins the getter for the <code>attributes</code> field; returns the <code>List&lt;String&gt;</code> interface type rather than <code>ArrayList</code> for abstraction; <code>public</code> so the main method can inspect and mutate the clone's list.</li>
+<li><code>return attributes;</code> — returns the live internal list reference; the caller that receives it can mutate it (as <code>main()</code> does via <code>.add("phone")</code>); this is acceptable here because the clone's list is already independent of the original's list thanks to the deep copy in <code>cloneSchema()</code>.</li>
+<li><code>}</code> — closes the <code>getAttributes()</code> method body.</li>
+<li><code>}</code> — closes the <code>EntitySchema</code> class body.</li>
+</ul>
+<hr />
+<h3 id="cloningservicejava"><code>CloningService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.prototype;
+
+public class CloningService {
+
+    private CloningService() {
+    }
+
+    private static final class InstanceHolder {
+        private static final CloningService INSTANCE = new CloningService();
+    }
+
+    public static CloningService getInstance() {
+        return InstanceHolder.INSTANCE;
+    }
+
+    public EntitySchema clone(EntitySchema source) {
+        return source.cloneSchema();
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.prototype;</code> — places <code>CloningService</code> in the same package as <code>EntitySchema</code>; because <code>EntitySchema.cloneSchema()</code> is <code>public</code>, the same package is not strictly required, but it is a logical grouping — the service and its only operand belong together.</li>
+<li><em>(blank line)</em> — visual separator.</li>
+<li><code>public class CloningService {</code> — begins the public class declaration; <code>public</code> is required so the main class in the parent package (<code>com.realusecase.patterns</code>) can import and use it; the opening brace starts the class body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>private CloningService() {</code> — a <strong>private constructor</strong> that prevents any outside code from calling <code>new CloningService()</code>; this is the first half of the Singleton pattern — if the constructor were public or package-private, callers could create multiple service instances, which would be wasteful since the class holds no state.</li>
+<li><code>}</code> — closes the private constructor body (body is intentionally empty — no initialisation is needed).</li>
+<li><em>(blank line)</em> — whitespace separating the constructor from the nested class.</li>
+<li><code>private static final class InstanceHolder {</code> — declares a <strong>private static nested class</strong> that holds the single instance; <code>static</code> means it is a class-level (not instance-level) nested type; <code>final</code> prevents subclassing; <code>private</code> ensures no code outside <code>CloningService</code> can reference it. This is the <strong>Initialization-on-Demand Holder (IODH) idiom</strong> — the JVM guarantees that a class is initialised exactly once and only when first accessed, which gives us lazy, thread-safe singleton initialisation with zero synchronisation overhead.</li>
+<li><code>private static final CloningService INSTANCE = new CloningService();</code> — the <strong>single, immutable instance</strong> of <code>CloningService</code>; <code>private</code> so only <code>getInstance()</code> can return it; <code>static</code> because it belongs to the class, not to any object; <code>final</code> ensures the reference can never be reassigned after initialisation; <code>new CloningService()</code> invokes the private constructor — this is legal because the code is inside the enclosing class.</li>
+<li><code>}</code> — closes the <code>InstanceHolder</code> class body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>public static CloningService getInstance() {</code> — the <strong>public factory accessor</strong> for the singleton; <code>static</code> so callers invoke it on the class (<code>CloningService.getInstance()</code>) without needing an instance; <code>public</code> so external packages can access it.</li>
+<li><code>return InstanceHolder.INSTANCE;</code> — accessing <code>InstanceHolder.INSTANCE</code> triggers the JVM to load and initialise <code>InstanceHolder</code> for the first time (if not already done), which runs the static field initialiser, constructing the single <code>CloningService</code> instance; subsequent calls return the same reference instantly.</li>
+<li><code>}</code> — closes the <code>getInstance()</code> method body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>public EntitySchema clone(EntitySchema source) {</code> — the <strong>service method</strong> that performs the clone; <code>public</code> so external callers can use it; accepts the prototype <code>source</code> to be cloned; returns a new <code>EntitySchema</code>; named <code>clone</code> (rather than <code>cloneSchema</code>) to present a domain-agnostic API — the service's vocabulary is "clone this thing", not "clone this schema specifically".</li>
+<li><code>return source.cloneSchema();</code> — delegates the actual copying entirely to the prototype object itself; this is intentional — <code>EntitySchema</code> is the only class that knows how to copy its own internals correctly (specifically, which fields need deep copies); the service adds value by acting as a stable, injectable seam between callers and the prototype's copy method, making it easy to add cross-cutting concerns (logging, metrics, validation) later without touching callers.</li>
+<li><code>}</code> — closes the <code>clone()</code> method body.</li>
+<li><code>}</code> — closes the <code>CloningService</code> class body.</li>
+</ul>
+<hr />
+<h3 id="prototypedesignpatternjava"><code>PrototypeDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import com.realusecase.patterns.prototype.CloningService;
+import com.realusecase.patterns.prototype.EntitySchema;
+
+public class PrototypeDesignPattern {
+
+    public static void main(String[] args) {
+        EntitySchema original = new EntitySchema(&quot;schema-1&quot;,
+                new ArrayList&lt;&gt;(Arrays.asList(&quot;name&quot;, &quot;email&quot;)));
+        EntitySchema copy = CloningService.getInstance().clone(original);
+        copy.getAttributes().add(&quot;phone&quot;);
+        System.out.println(&quot;original attrs: &quot; + original.getAttributes());
+        System.out.println(&quot;copy attrs: &quot; + copy.getAttributes());
+        System.out.println(&quot;different instances: &quot; + (original != copy));
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — places the entry-point class in the parent package <code>com.realusecase.patterns</code>, one level above the <code>prototype</code> sub-package; this reflects the convention that the demo/runner lives at the pattern level while the implementation classes live in a named sub-package.</li>
+<li><em>(blank line)</em> — visual separator.</li>
+<li><code>import java.util.ArrayList;</code> — brings <code>ArrayList</code> into scope; needed on line 12 to wrap the <code>Arrays.asList(...)</code> result in a mutable <code>ArrayList</code> before passing it to the constructor.</li>
+<li><code>import java.util.Arrays;</code> — brings <code>Arrays</code> into scope; needed on line 12 to use <code>Arrays.asList(...)</code> as a convenient way to create a list from a varargs literal.</li>
+<li><code>import com.realusecase.patterns.prototype.CloningService;</code> — brings <code>CloningService</code> into scope from the sub-package; without this import the compiler cannot resolve the simple name <code>CloningService</code>.</li>
+<li><code>import com.realusecase.patterns.prototype.EntitySchema;</code> — brings <code>EntitySchema</code> into scope from the sub-package; required to declare variables of that type.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>public class PrototypeDesignPattern {</code> — begins the public class declaration; class name matches the file name (Java requirement); <code>public</code> allows the JVM launcher to find it; opening brace starts the class body.</li>
+<li><em>(blank line)</em> — whitespace.</li>
+<li><code>public static void main(String[] args) {</code> — the standard Java entry-point method; <code>public</code> so the JVM can call it; <code>static</code> because it is called before any instance is created; <code>void</code> because it returns nothing to the JVM; <code>String[] args</code> receives command-line arguments (unused here); opening brace starts the method body.</li>
+<li><code>EntitySchema original = new EntitySchema("schema-1",</code> — begins constructing the prototype object, declaring it as type <code>EntitySchema</code> and assigning it to the local variable <code>original</code>; <code>"schema-1"</code> is the schema identifier passed as the first constructor argument; the line is split here purely for readability — the statement continues on the next line.</li>
+<li><code>new ArrayList&lt;&gt;(Arrays.asList("name", "email")));</code> — the second constructor argument; <code>Arrays.asList("name", "email")</code> creates a fixed-size backed list; wrapping it in <code>new ArrayList&lt;&gt;(...)</code> converts it to a mutable, resizable <code>ArrayList</code> — this is necessary because the Prototype pattern will later mutate the clone's copy; passing a fixed-size list would cause <code>UnsupportedOperationException</code> on <code>.add()</code>; the double closing parenthesis <code>)</code> closes <code>new ArrayList&lt;&gt;(...)</code> and then closes <code>new EntitySchema(...)</code>.</li>
+<li><code>EntitySchema copy = CloningService.getInstance().clone(original);</code> — three calls chained: <code>CloningService.getInstance()</code> returns the singleton service instance; <code>.clone(original)</code> calls the service's clone method with the prototype, which internally calls <code>original.cloneSchema()</code>, producing and returning a new <code>EntitySchema</code> with an independent copy of the attributes list; the result is assigned to <code>copy</code>; this single line demonstrates the full Prototype pattern in action.</li>
+<li><code>copy.getAttributes().add("phone");</code> — retrieves the clone's mutable attribute list via <code>getAttributes()</code> and appends <code>"phone"</code> to it; because <code>cloneSchema()</code> created a brand-new <code>ArrayList</code>, this mutation affects only <code>copy</code>'s list, not <code>original</code>'s list — this is the key correctness claim the <code>println</code> statements will verify.</li>
+<li><code>System.out.println("original attrs: " + original.getAttributes());</code> — calls <code>original.getAttributes()</code> (which returns the original <code>["name", "email"]</code> list) and concatenates it with the label string; <code>List.toString()</code> formats it as <code>[name, email]</code>; prints the result to standard output to confirm the original was not modified.</li>
+<li><code>System.out.println("copy attrs: " + copy.getAttributes());</code> — same pattern for the clone; <code>copy.getAttributes()</code> returns <code>["name", "email", "phone"]</code>; the string concatenation calls <code>List.toString()</code>, producing <code>[name, email, phone]</code>; this confirms the clone holds the mutation.</li>
+<li><code>System.out.println("different instances: " + (original != copy));</code> — <code>original != copy</code> is a <strong>reference equality</strong> check; because <code>cloneSchema()</code> called <code>new EntitySchema(...)</code>, <code>copy</code> is a distinct object on the heap, so <code>original != copy</code> evaluates to <code>true</code>; the surrounding parentheses ensure the <code>!=</code> comparison is evaluated before string concatenation (otherwise the <code>+</code> operator would coerce <code>copy</code> to a string first); prints <code>different instances: true</code> to confirm that cloning created a new object, not an alias.</li>
+<li><code>}</code> — closes the <code>main()</code> method body.</li>
+<li><code>}</code> — closes the <code>PrototypeDesignPattern</code> class body.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why the Prototype pattern here?</strong><br />
+An <code>EntitySchema</code> in a real data platform is expensive to build from scratch — it may require schema registry lookups, type inference passes, or cross-table relationship wiring. The Prototype pattern avoids repeating that cost by copying an already-validated, already-initialised prototype. It also removes the need for the caller to know which concrete schema class is being copied, keeping the caller decoupled from construction details.</p>
+<p><strong>Why <code>cloneSchema()</code> instead of <code>Object.clone()</code>?</strong><br />
+Java's <code>Object.clone()</code> requires the class to implement the marker interface <code>Cloneable</code> and the method to be declared <code>protected</code>, then overridden as <code>public</code>. It also throws the checked <code>CloneNotSupportedException</code>. Using a named <code>cloneSchema()</code> method avoids all of this ceremony, produces a more readable API, and allows the method to perform a documented, intentional deep copy without the surprising shallow-copy default of <code>Object.clone()</code>.</p>
+<p><strong>Why <code>new ArrayList&lt;&gt;(attributes)</code> in <code>cloneSchema()</code> rather than assigning <code>attributes</code> directly?</strong><br />
+<code>List&lt;String&gt;</code> is mutable. If the clone held a reference to the same <code>ArrayList</code> as the original, any mutation to either would affect both — completely defeating the purpose of cloning. The copy-constructor <code>new ArrayList&lt;&gt;(attributes)</code> creates an independent list with the same elements. <code>String</code> elements themselves are immutable, so no further depth of copy is needed.</p>
+<p><strong>Why is <code>CloningService</code> a Singleton using the IODH idiom?</strong><br />
+The service holds no mutable state — it is a pure delegation wrapper. There is never a reason for more than one instance. The Initialization-on-Demand Holder idiom provides lazy initialisation (the instance is created only when first needed) and is thread-safe by the JVM class-loading guarantee, without using <code>synchronized</code> or <code>volatile</code>.</p>
+<p><strong>Why does <code>CloningService.clone()</code> exist at all, rather than callers calling <code>entitySchema.cloneSchema()</code> directly?</strong><br />
+The service acts as a stable <strong>seam</strong>: if you later need to add logging (<code>log.info("Cloning schema {}", source.getSchemaId())</code>), metrics, or access control around every clone operation, you add it in one place — inside <code>CloningService.clone()</code> — without touching any caller. It also allows the service to be injected (or mocked in tests) behind an interface in a dependency-injection context.</p>
+<p><strong>Trade-offs:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Benefit</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Avoids expensive re-construction</td>
+<td>Each prototype must implement its own copy logic correctly</td>
+</tr>
+<tr>
+<td>Clone is independent; original is safe</td>
+<td>Deep copy can be non-trivial for deeply nested object graphs</td>
+</tr>
+<tr>
+<td>Caller is decoupled from <code>new</code></td>
+<td>Adds a layer of indirection (CloningService) that may feel over-engineered for simple objects</td>
+</tr>
+<tr>
+<td>Thread-safe singleton with zero synchronisation overhead</td>
+<td>Slightly unusual IODH idiom — less familiar to junior developers than <code>synchronized getInstance()</code></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when <code>main()</code> runs)</h2>
+<ol>
+<li>The JVM locates <code>PrototypeDesignPattern.main()</code> and begins execution.</li>
+<li><code>new EntitySchema("schema-1", new ArrayList&lt;&gt;(Arrays.asList("name", "email")))</code> is evaluated:</li>
+<li><code>Arrays.asList("name", "email")</code> creates a fixed-size list <code>[name, email]</code>.</li>
+<li><code>new ArrayList&lt;&gt;([name, email])</code> wraps it in a mutable <code>ArrayList</code>.</li>
+<li>The <code>EntitySchema</code> constructor sets <code>this.schemaId = "schema-1"</code> and <code>this.attributes = &lt;the ArrayList&gt;</code>.</li>
+<li>The result is assigned to <code>original</code>.</li>
+<li><code>CloningService.getInstance()</code> is called:</li>
+<li>The JVM loads and initialises <code>InstanceHolder</code> for the first time.</li>
+<li><code>new CloningService()</code> is executed, constructing the singleton.</li>
+<li><code>InstanceHolder.INSTANCE</code> is returned.</li>
+<li><code>.clone(original)</code> is called on the service:</li>
+<li>Execution enters <code>CloningService.clone(source)</code> with <code>source == original</code>.</li>
+<li><code>source.cloneSchema()</code> is called.</li>
+<li>Inside <code>cloneSchema()</code>: <code>new ArrayList&lt;&gt;(attributes)</code> creates a brand-new <code>ArrayList</code> containing <code>["name", "email"]</code> — a completely separate object from <code>original.attributes</code>.</li>
+<li><code>new EntitySchema("schema-1", &lt;new ArrayList&gt;)</code> creates the clone object and returns it.</li>
+<li>The clone is assigned to <code>copy</code>.</li>
+<li><code>copy.getAttributes().add("phone")</code>:</li>
+<li><code>copy.getAttributes()</code> returns <code>copy</code>'s independent list, currently <code>["name", "email"]</code>.</li>
+<li><code>.add("phone")</code> appends to it; <code>copy.attributes</code> is now <code>["name", "email", "phone"]</code>.</li>
+<li><code>original.attributes</code> remains <code>["name", "email"]</code> — it was never touched.</li>
+<li><code>System.out.println("original attrs: " + original.getAttributes())</code>:</li>
+<li><code>original.getAttributes()</code> returns <code>["name", "email"]</code>.</li>
+<li><code>ArrayList.toString()</code> produces <code>[name, email]</code>.</li>
+<li>Prints: <code>original attrs: [name, email]</code></li>
+<li><code>System.out.println("copy attrs: " + copy.getAttributes())</code>:</li>
+<li><code>copy.getAttributes()</code> returns <code>["name", "email", "phone"]</code>.</li>
+<li><code>ArrayList.toString()</code> produces <code>[name, email, phone]</code>.</li>
+<li>Prints: <code>copy attrs: [name, email, phone]</code></li>
+<li><code>System.out.println("different instances: " + (original != copy))</code>:</li>
+<li><code>original</code> and <code>copy</code> point to two different heap objects.</li>
+<li><code>original != copy</code> evaluates to <code>true</code>.</li>
+<li>Prints: <code>different instances: true</code></li>
+<li><code>main()</code> returns; the JVM exits.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>original attrs: [name, email]
+copy attrs: [name, email, phone]
+different instances: true
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># From the project root (online build)
+mvn clean package
+
+# Offline build (if Maven dependencies are vendored locally)
+mvn -o clean package
+
+# Run the entry-point class
+java -cp target/classes com.realusecase.patterns.PrototypeDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ul>
+<li><strong>Report template engine</strong> — a master report definition (column layout, formatting rules, data-source bindings) is cloned for each scheduled job; each job tweaks only its date range, leaving the master untouched.</li>
+<li><strong>Game / simulation entities</strong> — a fully-initialised "soldier" or "vehicle" prototype is cloned to spawn new units cheaply, rather than re-loading assets, re-computing stats, and re-binding AI controllers for every unit.</li>
+<li><strong>CI/CD pipeline definitions</strong> — a base pipeline (lint → test → build → deploy) is cloned per microservice; each clone adds or removes one or two stages without modifying the base definition.</li>
+<li><strong>Document generation</strong> — a standard contract template object (with pre-parsed clause objects) is cloned for each new contract; variable fields (counterparty name, amount, date) are filled in on the clone.</li>
+<li><strong>Thread-local request context</strong> — a pre-built, default <code>RequestContext</code> prototype (with timeout, retry policy, default headers already set) is cloned per incoming request; the clone is then enriched with request-specific auth tokens and correlation IDs.</li>
+<li><strong>Configuration snapshots</strong> — a live <code>AppConfig</code> object is cloned before a hot-reload; if the reload fails validation, the system reverts to the pre-clone snapshot without having touched the original.</li>
+<li><strong>Test fixture factories</strong> — a <code>User</code> prototype with all optional fields populated to known defaults is cloned at the start of each test; individual tests mutate only the field they care about, keeping test setup minimal and readable.</li>
+</ul>
+</body>
+</html>

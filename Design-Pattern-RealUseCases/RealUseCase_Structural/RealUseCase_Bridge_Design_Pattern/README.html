@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Bridge Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="bridge-design-pattern-structural">Bridge Design Pattern (Structural)</h1>
+<p>Decouple a database-query abstraction from the specific database engine it targets so both can vary independently.</p>
+<h2 id="intent">Intent</h2>
+<p>The Bridge pattern separates an abstraction (the "what to do") from its implementation (the "how to do it") by placing them in separate class hierarchies connected through composition rather than inheritance. Without Bridge, adding a new database engine or a new query strategy forces a combinatorial explosion of subclasses. Bridge lets each axis — query logic and database dialect — grow independently without touching the other.</p>
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>In any real data platform (such as Mobius or a multi-tenant analytics service) a single application must talk to several backing stores — relational, document, columnar — using the same caller-facing API. The caller (e.g., a REST controller or a Flink operator) should not care whether the store is TiDB, MongoDB, or Cassandra. The Bridge pattern models exactly this: <code>QueryExecutor</code> is the stable caller-facing class; <code>IDBSpecificQueryService</code> is the seam; <code>TiDBQueryService</code> and <code>MongoQueryService</code> are pluggable implementations. Adding a new store means adding one new implementor class; the abstraction and all callers are untouched.</p>
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>The pattern defines two parallel hierarchies:</p>
+<ol>
+<li><strong>Abstraction hierarchy</strong> — contains the high-level operations that clients call. It holds a reference to the Implementor interface.</li>
+<li><strong>Implementor hierarchy</strong> — contains the low-level, platform-specific operations. Each concrete implementor fulfils the interface contract for one backend.</li>
+</ol>
+<p>At construction time, a concrete implementor is injected into the abstraction via the constructor (dependency injection). The abstraction delegates every real operation to the implementor through the interface — that delegation is the "bridge".</p>
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code>  «interface»
+IDBSpecificQueryService
++runQuery(query: String): String
+        ▲
+        │ implements
+        │
+ ┌──────┴──────┐
+ │             │
+MongoQuery  TiDBQuery
+Service     Service
++runQuery() +runQuery()
+
+        ◆ held by (composition)
+        │
+QueryExecutor
+-queryService: IDBSpecificQueryService
++QueryExecutor(IDBSpecificQueryService)
++execute(query: String): String
+        │
+        │ creates &amp; uses
+        │
+BridgeDesignPattern
++main(args: String[])
+</code></pre>
+<pre><code>Relationship summary:
+QueryExecutor ◆────────────&gt; IDBSpecificQueryService (interface)
+                                    ▲           ▲
+                               MongoQuery   TiDBQuery
+                               Service      Service
+</code></pre>
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>IDBSpecificQueryService</code></strong> — the <em>Implementor</em> interface; declares the single low-level operation <code>runQuery</code> that every database adapter must provide.</li>
+<li><strong><code>QueryExecutor</code></strong> — the <em>Abstraction</em>; the stable, caller-facing class that delegates to an injected <code>IDBSpecificQueryService</code>. Clients only depend on this class.</li>
+<li><strong><code>MongoQueryService</code></strong> — a <em>Concrete Implementor</em>; translates a generic query string into a MongoDB-style result.</li>
+<li><strong><code>TiDBQueryService</code></strong> — a <em>Concrete Implementor</em>; translates a generic query string into a TiDB-style result.</li>
+<li><strong><code>BridgeDesignPattern</code></strong> — the <em>Client / Driver</em>; wires an implementor into an abstraction and exercises the bridge.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="idbspecificqueryservicejava"><code>IDBSpecificQueryService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.bridge;
+
+public interface IDBSpecificQueryService {
+
+    String runQuery(String query);
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.bridge;</code> — declares that this compilation unit belongs to the <code>com.realusecase.patterns.bridge</code> package; groups all bridge-pattern core types (the interface and the abstraction) together, separate from the concrete implementations.</li>
+<li><em>(blank line)</em> — whitespace for readability; has no effect on compilation.</li>
+<li><code>public interface IDBSpecificQueryService {</code> — declares a public interface named <code>IDBSpecificQueryService</code>; <code>public</code> makes it visible to all packages so both the abstraction (<code>QueryExecutor</code>) and the concrete implementors can reference it; <code>interface</code> means no instances can be created and any implementor must provide all declared methods; the name signals that this contract is database-specific, i.e., callers of <code>QueryExecutor</code> never see this type directly.</li>
+<li><em>(blank line)</em> — whitespace for readability.</li>
+<li><code>String runQuery(String query);</code> — declares the single contract method; <code>String</code> return type carries the query result back to the caller; the parameter <code>String query</code> accepts a generic, engine-agnostic query string; no method body (just a semicolon) because an interface method is abstract by default — each concrete implementor is obligated to supply the actual database-specific logic; keeping the API to one method keeps the implementor contract minimal and easy to add new databases.</li>
+<li><code>}</code> — closes the <code>interface IDBSpecificQueryService</code> block.</li>
+</ul>
+<hr />
+<h3 id="queryexecutorjava"><code>QueryExecutor.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.bridge;
+
+public class QueryExecutor {
+
+    private final IDBSpecificQueryService queryService;
+
+    public QueryExecutor(IDBSpecificQueryService queryService) {
+        this.queryService = queryService;
+    }
+
+    public String execute(String query) {
+        return queryService.runQuery(query);
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.bridge;</code> — places <code>QueryExecutor</code> in the same <code>bridge</code> package as the interface; this co-location signals that the abstraction and its implementor contract are tightly related core bridge types, distinct from the concrete implementations in the <code>concret</code> sub-package.</li>
+<li><em>(blank line)</em> — readability whitespace.</li>
+<li><code>public class QueryExecutor {</code> — declares a public concrete class named <code>QueryExecutor</code>; it is the <em>Abstraction</em> in Bridge pattern terminology; <code>public</code> allows the driver class and any future callers in other packages to instantiate it freely; it is a <code>class</code> (not abstract) because it is fully operational — it needs no subclasses to be useful, since variability comes from swapping the injected implementor.</li>
+<li><em>(blank line)</em> — readability whitespace.</li>
+<li><code>private final IDBSpecificQueryService queryService;</code> — declares an instance field of type <code>IDBSpecificQueryService</code>; <code>private</code> enforces encapsulation — external code cannot reach into the abstraction and tamper with which implementor is in use; <code>final</code> ensures the reference is set once at construction and never reassigned, making the object's behaviour predictable and thread-safe for the field itself; the type is the <em>interface</em> (not any concrete class), which is the critical Bridge decision: the abstraction depends only on the contract, so any present or future implementor is substitutable without touching this class.</li>
+<li><em>(blank line)</em> — readability whitespace.</li>
+<li><code>public QueryExecutor(IDBSpecificQueryService queryService) {</code> — opens the constructor that accepts an <code>IDBSpecificQueryService</code>; <code>public</code> so callers in any package can construct instances; receiving the implementor via constructor parameter is <em>constructor injection</em> — the standard way to satisfy the Bridge because it forces the caller to decide which database to use at the moment of creating the executor, making the dependency explicit and testable.</li>
+<li><code>this.queryService = queryService;</code> — assigns the injected implementor to the <code>final</code> field; <code>this.queryService</code> disambiguates the field from the parameter of the same name; after this line the object is fully initialised and ready to delegate.</li>
+<li><code>}</code> — closes the constructor block.</li>
+<li><em>(blank line)</em> — readability whitespace.</li>
+<li><code>public String execute(String query) {</code> — declares the public method that callers invoke; <code>String execute(String query)</code> is the stable API that never changes regardless of which database is behind the bridge; callers import and call this one method and are completely insulated from <code>TiDBQueryService</code>, <code>MongoQueryService</code>, or any future concrete implementation.</li>
+<li><code>return queryService.runQuery(query);</code> — this is the bridge: delegates the call to the injected implementor's <code>runQuery</code> method, passing through the same <code>query</code> string; the return value from the implementor is immediately returned to the caller; there is no conditional logic here — the polymorphism of the interface dispatches to the correct concrete implementation at runtime; this single line is the defining characteristic of the Bridge pattern.</li>
+<li><code>}</code> — closes the <code>execute</code> method block.</li>
+<li><code>}</code> — closes the <code>QueryExecutor</code> class block.</li>
+</ul>
+<hr />
+<h3 id="mongoqueryservicejava"><code>MongoQueryService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.bridge.concret;
+
+import com.realusecase.patterns.bridge.IDBSpecificQueryService;
+
+public class MongoQueryService implements IDBSpecificQueryService {
+
+    @Override
+    public String runQuery(String query) {
+        return &quot;mongo result of [&quot; + query + &quot;]&quot;;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.bridge.concret;</code> — places this class in the <code>concret</code> sub-package (note the intentional abbreviation); grouping both concrete implementors in their own sub-package keeps the bridge core (<code>IDBSpecificQueryService</code>, <code>QueryExecutor</code>) visually and structurally separate from the database-specific adapter code.</li>
+<li><em>(blank line)</em> — readability whitespace.</li>
+<li><code>import com.realusecase.patterns.bridge.IDBSpecificQueryService;</code> — brings <code>IDBSpecificQueryService</code> into scope so this file can reference it in the <code>implements</code> clause and the <code>@Override</code> method signature; required because the interface lives in a different package (<code>bridge</code>) from this implementor (<code>bridge.concret</code>).</li>
+<li><em>(blank line)</em> — readability whitespace.</li>
+<li><code>public class MongoQueryService implements IDBSpecificQueryService {</code> — declares a public concrete class named <code>MongoQueryService</code>; <code>implements IDBSpecificQueryService</code> is the implementor's side of the bridge contract — this class promises to provide a real body for every method in the interface; naming it after the specific technology (<code>Mongo</code>) makes its purpose self-documenting and easy to locate when a MongoDB-specific bug or upgrade is required.</li>
+<li><em>(blank line)</em> — readability whitespace.</li>
+<li><code>@Override</code> — annotation that instructs the compiler to verify that the method below genuinely overrides (or, in this case, fulfils) an interface method; if the signature is wrong the build fails with a compile error rather than silently creating a new unrelated method; this is a best practice whenever implementing interface methods.</li>
+<li><code>public String runQuery(String query) {</code> — the concrete implementation of the interface method; <code>public</code> is required (interface method contracts are implicitly public and the implementing method must be at least as visible); <code>String runQuery(String query)</code> matches the interface signature exactly; inside this method all MongoDB-specific logic would live — in this example it is simulated with a string prefix.</li>
+<li><code>return "mongo result of [" + query + "]";</code> — constructs and returns a result string that includes the literal prefix <code>"mongo result of ["</code>, the caller-supplied <code>query</code> string, and a closing <code>"]"</code> bracket; in a real implementation this line would be replaced by a MongoDB driver call (<code>MongoCollection.find(...)</code> etc.); the bracketed format makes the query text visible in the output, useful for tracing.</li>
+<li><code>}</code> — closes the <code>runQuery</code> method block.</li>
+<li><code>}</code> — closes the <code>MongoQueryService</code> class block.</li>
+</ul>
+<hr />
+<h3 id="tidbqueryservicejava"><code>TiDBQueryService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.bridge.concret;
+
+import com.realusecase.patterns.bridge.IDBSpecificQueryService;
+
+public class TiDBQueryService implements IDBSpecificQueryService {
+
+    @Override
+    public String runQuery(String query) {
+        return &quot;tidb result of [&quot; + query + &quot;]&quot;;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.bridge.concret;</code> — places <code>TiDBQueryService</code> in the same <code>concret</code> sub-package as <code>MongoQueryService</code>; all concrete implementors live together, separate from the bridge interface and abstraction.</li>
+<li><em>(blank line)</em> — readability whitespace.</li>
+<li><code>import com.realusecase.patterns.bridge.IDBSpecificQueryService;</code> — brings the interface into scope from its parent package; required for the <code>implements</code> declaration and the <code>@Override</code> check.</li>
+<li><em>(blank line)</em> — readability whitespace.</li>
+<li><code>public class TiDBQueryService implements IDBSpecificQueryService {</code> — declares the TiDB-specific concrete implementor; <code>implements IDBSpecificQueryService</code> binds it into the bridge as a second, independently-deployable backend option; the class name communicates the technology it wraps.</li>
+<li><em>(blank line)</em> — readability whitespace.</li>
+<li><code>@Override</code> — tells the compiler to verify that <code>runQuery</code> satisfies the interface contract; prevents accidental signature mismatches from silently creating a non-implementing method.</li>
+<li><code>public String runQuery(String query) {</code> — the TiDB-specific realisation of the interface method; <code>public</code> to match interface visibility; accepts the same generic <code>query</code> string as the MongoDB counterpart, demonstrating that both implementors share an identical caller-facing contract.</li>
+<li><code>return "tidb result of [" + query + "]";</code> — constructs a result string with the prefix <code>"tidb result of ["</code>, the supplied query, and closing <code>"]"</code>; in production this is where TiDB JDBC or MySQL-protocol calls would execute the SQL; the different prefix from <code>MongoQueryService</code> proves at runtime that the correct implementor was dispatched.</li>
+<li><code>}</code> — closes the <code>runQuery</code> method block.</li>
+<li><code>}</code> — closes the <code>TiDBQueryService</code> class block.</li>
+</ul>
+<hr />
+<h3 id="bridgedesignpatternjava"><code>BridgeDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.bridge.QueryExecutor;
+import com.realusecase.patterns.bridge.concret.MongoQueryService;
+import com.realusecase.patterns.bridge.concret.TiDBQueryService;
+
+public class BridgeDesignPattern {
+
+    public static void main(String[] args) {
+        System.out.println(new QueryExecutor(new TiDBQueryService()).execute(&quot;select 1&quot;));
+        System.out.println(new QueryExecutor(new MongoQueryService()).execute(&quot;find all&quot;));
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — places the driver class in the root <code>patterns</code> package, one level above the bridge sub-packages; the driver is not part of the pattern itself — it is the client code that wires and exercises it.</li>
+<li><em>(blank line)</em> — readability whitespace.</li>
+<li><code>import com.realusecase.patterns.bridge.QueryExecutor;</code> — brings <code>QueryExecutor</code> (the abstraction) into scope; the driver depends on the abstraction, not on the concrete implementors directly — this is a deliberate demonstration that callers program to the abstraction.</li>
+<li><code>import com.realusecase.patterns.bridge.concret.MongoQueryService;</code> — brings <code>MongoQueryService</code> into scope; the driver does need to know the concrete implementor at wiring time (composition root), but that is the only place where concrete types are named.</li>
+<li><code>import com.realusecase.patterns.bridge.concret.TiDBQueryService;</code> — brings <code>TiDBQueryService</code> into scope for the same reason; in a Spring or CDI application this import would be replaced by dependency injection configuration, completely eliminating concrete-type references from business code.</li>
+<li><em>(blank line)</em> — readability whitespace.</li>
+<li><code>public class BridgeDesignPattern {</code> — declares the public driver class; its only responsibility is to demonstrate the pattern — it is the composition root where concrete implementations are selected and injected; <code>public</code> makes it reachable by the JVM launcher.</li>
+<li><em>(blank line)</em> — readability whitespace.</li>
+<li><code>public static void main(String[] args) {</code> — the JVM entry point; <code>public static</code> allows the JVM to invoke it without an instance; <code>void</code> because the JVM discards any return value; <code>String[] args</code> receives any command-line arguments (none used here).</li>
+<li><code>System.out.println(new QueryExecutor(new TiDBQueryService()).execute("select 1"));</code> — this single expression does four things in sequence: (1) <code>new TiDBQueryService()</code> constructs a TiDB concrete implementor; (2) <code>new QueryExecutor(...)</code> constructs the abstraction and injects the TiDB implementor via constructor injection; (3) <code>.execute("select 1")</code> invokes the abstraction method with a SQL-style query, which internally delegates to <code>TiDBQueryService.runQuery("select 1")</code>; (4) <code>System.out.println(...)</code> prints the returned string to standard output; the entire wiring, delegation, and output happens in one line, illustrating how concise the Bridge pattern is at the call site.</li>
+<li><code>System.out.println(new QueryExecutor(new MongoQueryService()).execute("find all"));</code> — repeats the same sequence for MongoDB: (1) <code>new MongoQueryService()</code> constructs the Mongo concrete implementor; (2) <code>new QueryExecutor(...)</code> wraps it in the same abstraction class — proving that <code>QueryExecutor</code> is reusable with any implementor without modification; (3) <code>.execute("find all")</code> calls <code>MongoQueryService.runQuery("find all")</code>; (4) <code>System.out.println(...)</code> prints the Mongo result; the identical structure of both lines, differing only in the injected implementor, is the visible payoff of the Bridge pattern.</li>
+<li><code>}</code> — closes the <code>main</code> method block.</li>
+<li><code>}</code> — closes the <code>BridgeDesignPattern</code> class block.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why the Bridge pattern was chosen</strong></p>
+<p>The domain has two independent dimensions of variation: (a) what kind of query operation to perform and (b) which database engine executes it. Without Bridge, supporting N query operations across M databases requires N × M subclasses. Bridge keeps them at N + M by separating the two hierarchies and linking them at runtime through composition.</p>
+<p><strong>Why <code>IDBSpecificQueryService</code> is an interface rather than an abstract class</strong></p>
+<p>An interface imposes zero implementation inheritance on the concrete implementors. Each database adapter (<code>MongoQueryService</code>, <code>TiDBQueryService</code>) can extend its own framework-specific base class (e.g., a Spring <code>@Repository</code> or a driver-specific helper) while still satisfying the bridge contract. An abstract class would block that option in Java's single-inheritance model.</p>
+<p><strong>Why <code>QueryExecutor</code> holds the interface by composition rather than inheritance</strong></p>
+<p>If <code>QueryExecutor</code> extended <code>TiDBQueryService</code> or <code>MongoQueryService</code> it would be locked to one database at compile time. Holding it by composition means the database is chosen at construction time, enabling runtime swapping, unit-test mocking (<code>new QueryExecutor(mockService)</code>), and gradual migration from one store to another with no code changes in <code>QueryExecutor</code>.</p>
+<p><strong>Why the <code>final</code> field in <code>QueryExecutor</code></strong></p>
+<p><code>final</code> communicates intent (the injected service is a fixed collaborator, not a mutable property) and provides safe publication semantics in concurrent code. It prevents accidental reassignment in subclasses or later methods.</p>
+<p><strong>Why <code>concret</code> sub-package for implementors</strong></p>
+<p>Keeping implementors in a sub-package enforces a physical boundary: code in the parent <code>bridge</code> package (the stable abstraction) cannot accidentally import something from <code>bridge.concret</code> (the volatile implementations) without an explicit import statement, making the dependency direction visible in the package structure.</p>
+<p><strong>Trade-offs</strong></p>
+<table>
+<thead>
+<tr>
+<th>Benefit</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Adding a new database requires only one new class</td>
+<td>Slightly more files/packages than a simple if-else</td>
+</tr>
+<tr>
+<td>Callers (<code>QueryExecutor</code>) never change</td>
+<td>The wiring point (main / DI config) must know concrete types</td>
+</tr>
+<tr>
+<td>Easy to mock the implementor in unit tests</td>
+<td>No benefit if the implementor set is truly fixed and never changes</td>
+</tr>
+<tr>
+<td>Both hierarchies evolve independently</td>
+<td>Developers unfamiliar with Bridge may find the indirection surprising</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when main() runs)</h2>
+<ol>
+<li>The JVM loads <code>BridgeDesignPattern</code> and calls <code>main(String[] args)</code>.</li>
+<li><strong>Line 10 begins</strong> — the JVM evaluates the expression inside <code>System.out.println</code> left-to-right, inner-to-outer.</li>
+<li><code>new TiDBQueryService()</code> — the JVM allocates a <code>TiDBQueryService</code> instance on the heap; its default constructor runs (compiler-generated, no body); the instance is ready.</li>
+<li><code>new QueryExecutor(thatInstance)</code> — the JVM allocates a <code>QueryExecutor</code> instance; the constructor runs: <code>this.queryService = queryService</code> stores the <code>TiDBQueryService</code> reference in the <code>final</code> field.</li>
+<li><code>.execute("select 1")</code> — calls <code>QueryExecutor.execute</code> with <code>query = "select 1"</code>; inside, <code>queryService.runQuery("select 1")</code> is called; dynamic dispatch resolves to <code>TiDBQueryService.runQuery</code>; that method evaluates <code>"tidb result of [" + "select 1" + "]"</code> and returns the string <code>"tidb result of [select 1]"</code>.</li>
+<li><code>System.out.println("tidb result of [select 1]")</code> — writes <code>tidb result of [select 1]</code> to standard output followed by a newline.</li>
+<li><strong>Line 11 begins</strong> — the JVM evaluates the second <code>System.out.println</code> expression.</li>
+<li><code>new MongoQueryService()</code> — allocates a <code>MongoQueryService</code> instance; default constructor runs.</li>
+<li><code>new QueryExecutor(thatInstance)</code> — allocates a new <code>QueryExecutor</code> instance; constructor stores the <code>MongoQueryService</code> reference in its <code>final</code> field; this is a completely independent <code>QueryExecutor</code> from step 4 — both <code>QueryExecutor</code> instances exist on the heap simultaneously (eligible for GC once the line finishes).</li>
+<li><code>.execute("find all")</code> — calls <code>QueryExecutor.execute</code> with <code>query = "find all"</code>; <code>queryService.runQuery("find all")</code> resolves to <code>MongoQueryService.runQuery</code>; that method evaluates <code>"mongo result of [" + "find all" + "]"</code> and returns <code>"mongo result of [find all]"</code>.</li>
+<li><code>System.out.println("mongo result of [find all]")</code> — writes <code>mongo result of [find all]</code> to standard output followed by a newline.</li>
+<li><code>main</code> returns; JVM exits normally.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>tidb result of [select 1]
+mongo result of [find all]
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<p>From the module root directory:</p>
+<pre><code class="language-bash">mvn -o clean package
+java -cp target/classes com.realusecase.patterns.BridgeDesignPattern
+</code></pre>
+<p>If running from the parent (multi-module) root:</p>
+<pre><code class="language-bash">mvn -o clean package -pl RealUseCase_Structural/RealUseCase_Bridge_Design_Pattern
+java -cp RealUseCase_Structural/RealUseCase_Bridge_Design_Pattern/target/classes \
+     com.realusecase.patterns.BridgeDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ul>
+<li><strong>Notification channels</strong> — an <code>AlertSender</code> abstraction backed by <code>EmailNotifier</code>, <code>SlackNotifier</code>, <code>PagerDutyNotifier</code>; adding a new channel never touches the alert logic.</li>
+<li><strong>Payment gateways</strong> — a <code>PaymentProcessor</code> abstraction bridged to <code>StripeGateway</code>, <code>PayPalGateway</code>, <code>RazorpayGateway</code>; checkout code stays stable when the merchant switches providers.</li>
+<li><strong>Cloud storage</strong> — a <code>FileStore</code> abstraction delegating to <code>S3Adapter</code>, <code>GCSAdapter</code>, <code>AzureBlobAdapter</code>; the application layer is portable across cloud vendors.</li>
+<li><strong>Rendering engines</strong> — a <code>ReportRenderer</code> abstraction with <code>PDFRenderer</code>, <code>HTMLRenderer</code>, <code>ExcelRenderer</code>; report-generation logic is decoupled from output format.</li>
+<li><strong>Logging backends</strong> — a <code>Logger</code> abstraction over <code>ConsoleHandler</code>, <code>FileHandler</code>, <code>ElasticsearchHandler</code>; the application logs through the abstraction and the sink is swapped by configuration.</li>
+<li><strong>Message brokers</strong> — a <code>MessagePublisher</code> abstraction bridging <code>KafkaPublisher</code>, <code>RabbitMQPublisher</code>, <code>SQSPublisher</code>; event-driven microservices can migrate between brokers without touching business code.</li>
+<li><strong>Caching layers</strong> — a <code>CacheService</code> abstraction over <code>RedisCache</code>, <code>HazelcastCache</code>, <code>CaffeineCache</code>; eviction and TTL strategy lives in the abstraction while the storage medium is swappable.</li>
+</ul>
+</body>
+</html>

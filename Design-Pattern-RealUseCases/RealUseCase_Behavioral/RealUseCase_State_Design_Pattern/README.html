@@ -1,0 +1,530 @@
+<!doctype html><html><head><meta charset='utf-8'><style>body{font-family:'DejaVu Sans',Arial,sans-serif;font-size:11px;margin:32px 40px;color:#1a1a1a}
+h1{font-size:20px;border-bottom:2px solid #2c5c88;padding-bottom:6px;color:#2c5c88}
+h2{font-size:15px;color:#2c5c88;margin-top:22px;border-bottom:1px solid #ddd;padding-bottom:3px}
+h3{font-size:12.5px;color:#333;margin-top:16px}
+pre{background:#f6f8fa;border:1px solid #e1e4e8;border-radius:4px;padding:8px 10px;font-size:9.5px;white-space:pre-wrap}
+code{font-family:'DejaVu Sans Mono',monospace;background:#f0f2f4;padding:1px 3px;border-radius:2px;font-size:9.5px}
+pre code{background:none;padding:0}
+table{border-collapse:collapse;margin:10px 0}th,td{border:1px solid #ccc;padding:4px 8px;font-size:10px}
+th{background:#eef2f6}blockquote{border-left:3px solid #2c5c88;margin-left:0;padding-left:12px;color:#444}</style></head><body><h1>State Design Pattern (Behavioral)</h1>
+<p>A Dead-Letter Queue (DLQ) record whose legal status transitions are decided by polymorphic dispatch to one concrete state object per lifecycle stage — the context never inspects "which status am I in," it simply asks its current state object.</p>
+<hr />
+<h2>Intent</h2>
+<p>The State pattern allows an object to alter its behaviour when its internal state changes, as if the object changed its class at runtime.
+The pattern externalises each distinct state into its own class implementing a shared interface, and each class supplies its own, genuinely different implementation of the interface's methods.
+Applied here, each DLQ lifecycle stage (<code>PENDING_REVIEW</code>, <code>RESOLVED</code>, <code>ARCHIVED</code>, <code>AUTO_RECOVERED</code>) is its own class implementing <code>DLQState</code>; the context (<code>DLQRecord</code>) holds a <code>DLQState</code>-typed field and delegates every guard check to whichever concrete object it currently references — dynamic dispatch, not a data lookup, decides what happens next.</p>
+<hr />
+<h2>How it mirrors production code</h2>
+<p>In a real event-streaming platform a Dead-Letter Queue holds messages that could not be processed.
+Operators must decide what to do with each record: re-investigate it (<code>PENDING_REVIEW</code>), fix and replay it (<code>RESOLVED</code>), let a self-healing pipeline recover it (<code>AUTO_RECOVERED</code>), or give up and file it away (<code>ARCHIVED</code>).
+Moving a record from <code>ARCHIVED</code> back to <code>PENDING_REVIEW</code> makes no operational sense — it would re-open a closed case with no audit trail.
+Rather than scattering <code>if (currentStatus == X &amp;&amp; nextStatus == Y)</code> guards across service classes, every lifecycle stage is modeled as its own class that knows, in its own code, exactly which stages it may legally advance to; one call to <code>canTransitionTo</code> is all the context needs, and the JVM's vtable dispatch picks the right logic automatically.</p>
+<hr />
+<h2>How the pattern works</h2>
+<p>Three roles collaborate:</p>
+<table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Who plays it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>State</strong></td>
+<td><code>DLQState</code> interface, implemented by four classes in <code>state/concrete/</code> — one per DLQ lifecycle stage, each owning its own transition rules</td>
+</tr>
+<tr>
+<td><strong>Context</strong></td>
+<td><code>DLQRecord</code> — holds a reference to the current state object and delegates transition validation to it</td>
+</tr>
+<tr>
+<td><strong>Client</strong></td>
+<td><code>StateDesignPattern.main()</code> — drives the context through a sequence of state changes</td>
+</tr>
+</tbody>
+</table>
+<p>The context never inspects which stage it is in with an <code>if</code>/<code>switch</code>; it calls <code>state.canTransitionTo(nextState)</code>.
+Whichever concrete class <code>state</code> currently references at runtime is the one whose <code>canTransitionTo</code> body actually executes — that is the polymorphic dispatch that makes this genuine GoF State, as opposed to a single type reading per-instance data.</p>
+<hr />
+<h2>UML class diagram (ASCII)</h2>
+<pre><code>+------------------------+        uses        +---------------------------+
+|  StateDesignPattern    |------------------&gt; |        DLQRecord          |
+|  (Client / main)       |                    +---------------------------+
++------------------------+                    | - id    : String          |
+                                               | - state : DLQState        |
+                                               +---------------------------+
+                                               | + getId()                 |
+                                               | + getState()              |
+                                               | + transitionTo(nextState) |
+                                               +---------------------------+
+                                                            |
+                                                      delegates to
+                                                            |
+                                                            v
+                                               +---------------------------+
+                                               |     &lt;&lt;interface&gt;&gt;        |
+                                               |        DLQState          |
+                                               +---------------------------+
+                                               | + getDescription()       |
+                                               | + isTerminal()           |
+                                               | + canTransitionTo(next)  |
+                                               +---------------------------+
+                                                            ^
+                                            implements      |      implements
+                          +--------------------+------------+------------+--------------------+
+                          |                    |                         |                     |
+              +----------------------+ +-----------------+  +--------------------+ +------------------------+
+              | PendingReviewState   | | ResolvedState   |  | ArchivedState      | | AutoRecoveredState      |
+              +----------------------+ +-----------------+  +--------------------+ +------------------------+
+              | isTerminal(): false  | | isTerminal():   |  | isTerminal(): true | | isTerminal(): true      |
+              | canTransitionTo:     | |   true           |  | canTransitionTo:   | | canTransitionTo:        |
+              |  Pending/Resolved/   | | canTransitionTo:|  |  Archived only     | |  AutoRecovered only     |
+              |  Archived/AutoRecov. | |  Resolved only  |  |  (self only)       | |  (self only)             |
+              |  (own instanceof     | |  (self only)     |  |                    | |                          |
+              |   chain)             | |                   |  |                    | |                          |
+              +----------------------+ +-----------------+  +--------------------+ +------------------------+
+</code></pre>
+<hr />
+<h2>The players</h2>
+<ul>
+<li><strong><code>DLQState</code> (interface — State)</strong> — the shared contract every lifecycle stage implements: <code>getDescription()</code>, <code>isTerminal()</code>, <code>canTransitionTo(DLQState)</code>. It declares <em>what</em> every state must answer, never <em>how</em>.</li>
+<li><strong><code>PendingReviewState</code> / <code>ResolvedState</code> / <code>ArchivedState</code> / <code>AutoRecoveredState</code> (concrete States, package <code>state/concrete</code>)</strong> — one class per DLQ lifecycle stage. Each overrides <code>canTransitionTo</code> with its own, independently written body — <code>PendingReviewState</code> checks an <code>instanceof</code> chain against all four legal successors, while the three terminal states each check <code>instanceof</code> against only their own type. No shared method body, no shared data structure — this is what makes the dispatch genuinely polymorphic rather than a data lookup.</li>
+<li><strong><code>DLQRecord</code> (Context)</strong> — the domain object that carries a current <code>DLQState</code> reference; it never asks "which stage am I in" — it calls <code>state.canTransitionTo(nextState)</code> and either advances or throws, trusting the currently-held object to know its own rules.</li>
+<li><strong><code>StateDesignPattern</code> (Client / Driver)</strong> — the <code>main</code> class that wires a <code>DLQRecord</code>, triggers a valid transition, attempts an invalid one, demonstrates a self-transition, and queries <code>isTerminal()</code> on two state objects.</li>
+</ul>
+<hr />
+<h2>Code walkthrough — every line explained</h2>
+<h3><code>DLQState.java</code> (the State interface)</h3>
+<pre><code class="language-java">package com.realusecase.patterns.state;
+
+public interface DLQState {
+
+    String getDescription();
+
+    boolean isTerminal();
+
+    boolean canTransitionTo(DLQState nextState);
+
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.state;</code> — places the interface in the <code>state</code> package, alongside the context (<code>DLQRecord</code>) and above the <code>state.concrete</code> sub-package that holds the implementations.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>public interface DLQState {</code> — opens the interface declaration; <code>public</code> so both the context and the client can reference it; <code>interface</code> (rather than an abstract class) is chosen because there is no shared field or shared method body to inherit — every method is genuinely different per implementer, so there is nothing to factor upward.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>String getDescription();</code> — declares the accessor every state must provide for its human-readable label; no implementation here, each concrete class supplies its own literal.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>boolean isTerminal();</code> — declares the predicate that answers "does this stage have any legal successor other than itself"; each concrete class answers this with a hard-coded <code>true</code>/<code>false</code> literal rather than computing it from data.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>boolean canTransitionTo(DLQState nextState);</code> — declares the core State-pattern guard method; the parameter is typed <code>DLQState</code>, not any concrete class, so the interface stays decoupled from its implementers; <code>DLQRecord.transitionTo</code> calls this method on whichever object it currently holds, and the JVM dispatches to the matching override.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>}</code> — closes the interface body.</li>
+</ul>
+<hr />
+<h3><code>state/concrete/PendingReviewState.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.state.concrete;
+
+import com.realusecase.patterns.state.DLQState;
+
+public class PendingReviewState implements DLQState {
+
+    @Override
+    public String getDescription() {
+        return &quot;Waiting for manual review&quot;;
+    }
+
+    @Override
+    public boolean isTerminal() {
+        return false;
+    }
+
+    @Override
+    public boolean canTransitionTo(DLQState nextState) {
+        return nextState instanceof PendingReviewState
+                || nextState instanceof ResolvedState
+                || nextState instanceof ArchivedState
+                || nextState instanceof AutoRecoveredState;
+    }
+
+    @Override
+    public String toString() {
+        return &quot;PENDING_REVIEW&quot;;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.state.concrete;</code> — places every concrete state one level under <code>state</code>, in its own sub-package, exactly mirroring the sibling <code>Behavioral/State_Design_Pattern</code>'s <code>states/concrete</code> layout; this keeps the interface and its implementers visually and physically separated.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>import com.realusecase.patterns.state.DLQState;</code> — brings the interface into scope from the parent package so it can be implemented and referenced by simple name.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>public class PendingReviewState implements DLQState {</code> — opens the class; <code>public</code> so <code>DLQRecord</code> and the client can construct it; <code>implements DLQState</code> is the polymorphism hook — this class must supply real bodies for all three interface methods.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>@Override</code> — documents intent to the compiler and reader: the following method satisfies an interface method, catching typos (a misspelled method name would fail to compile).</li>
+<li><code>public String getDescription() {</code> — opens the accessor.</li>
+<li><code>return "Waiting for manual review";</code> — returns this stage's literal description; unlike the old enum, this is not read from a constructor-assigned field — it is a direct return statement, one per class.</li>
+<li><code>}</code> — closes <code>getDescription</code>.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>@Override</code> — see above.</li>
+<li><code>public boolean isTerminal() {</code> — opens the predicate.</li>
+<li><code>return false;</code> — <code>PENDING_REVIEW</code> is the only non-terminal stage; a hard-coded literal, not a computed emptiness check on a collection.</li>
+<li><code>}</code> — closes <code>isTerminal</code>.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>@Override</code> — see above.</li>
+<li><code>public boolean canTransitionTo(DLQState nextState) {</code> — opens the guard method; this is where the real behavioural difference between classes lives.</li>
+<li><code>return nextState instanceof PendingReviewState</code> — starts a boolean expression; <code>instanceof</code> inspects the <em>runtime class</em> of the object passed in, which is how this class recognises a self-transition without an equality operator.</li>
+<li><code>|| nextState instanceof ResolvedState</code> — allows advancing to <code>ResolvedState</code>; note this class must know about its sibling classes by name — that coupling is the price of true polymorphic behaviour (each state's legal-successor list is written as code, not read from shared data).</li>
+<li><code>|| nextState instanceof ArchivedState</code> — allows advancing to <code>ArchivedState</code>.</li>
+<li><code>|| nextState instanceof AutoRecoveredState;</code> — allows advancing to <code>AutoRecoveredState</code>; the four-way <code>instanceof</code> chain is the exact behavioural equivalent of the old <code>Set&lt;String&gt; allowedNext</code> lookup, but expressed as code inside this one class rather than as shared data read by a shared method.</li>
+<li><code>}</code> — closes <code>canTransitionTo</code>.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>@Override</code> — <code>toString()</code> overrides <code>Object.toString()</code>, not a <code>DLQState</code> interface method, but is annotated the same way for consistency and to catch signature mistakes.</li>
+<li><code>public String toString() {</code> — opens the override.</li>
+<li><code>return "PENDING_REVIEW";</code> — returns the display name used wherever a <code>DLQState</code> is concatenated into a string (<code>println</code>, exception messages); this is what makes <code>record.getState()</code> print <code>PENDING_REVIEW</code> instead of a default <code>Object.toString()</code> like <code>PendingReviewState@1b6d3586</code>.</li>
+<li><code>}</code> — closes <code>toString</code>.</li>
+<li><code>}</code> — closes the class body.</li>
+</ul>
+<hr />
+<h3><code>state/concrete/ResolvedState.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.state.concrete;
+
+import com.realusecase.patterns.state.DLQState;
+
+public class ResolvedState implements DLQState {
+
+    @Override
+    public String getDescription() {
+        return &quot;Successfully resolved&quot;;
+    }
+
+    @Override
+    public boolean isTerminal() {
+        return true;
+    }
+
+    @Override
+    public boolean canTransitionTo(DLQState nextState) {
+        return nextState instanceof ResolvedState;
+    }
+
+    @Override
+    public String toString() {
+        return &quot;RESOLVED&quot;;
+    }
+}
+</code></pre>
+<p>Line by line (only what differs from <code>PendingReviewState</code> in behaviour is called out; the mechanical role of <code>package</code>, <code>import</code>, class-opening, and <code>@Override</code> lines is identical to above):</p>
+<ul>
+<li><code>getDescription()</code> returns <code>"Successfully resolved"</code> — this stage's own literal.</li>
+<li><code>isTerminal()</code> returns <code>true</code> — <code>RESOLVED</code> is a terminal stage: once a DLQ record is marked resolved, its lifecycle is over.</li>
+<li><code>canTransitionTo(DLQState nextState)</code> returns <code>nextState instanceof ResolvedState</code> — a <em>single-term</em> check, not a chain; this class recognises exactly one legal successor: itself. This is the self-transition-only rule, written as this class's own code rather than as an empty-set-plus-equality check shared with other terminal states.</li>
+<li><code>toString()</code> returns <code>"RESOLVED"</code> — the display name for this stage.</li>
+</ul>
+<hr />
+<h3><code>state/concrete/ArchivedState.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.state.concrete;
+
+import com.realusecase.patterns.state.DLQState;
+
+public class ArchivedState implements DLQState {
+
+    @Override
+    public String getDescription() {
+        return &quot;Archived without resolution&quot;;
+    }
+
+    @Override
+    public boolean isTerminal() {
+        return true;
+    }
+
+    @Override
+    public boolean canTransitionTo(DLQState nextState) {
+        return nextState instanceof ArchivedState;
+    }
+
+    @Override
+    public String toString() {
+        return &quot;ARCHIVED&quot;;
+    }
+}
+</code></pre>
+<p>Structurally identical to <code>ResolvedState</code> — implements the same interface, same terminal shape — but every method body is this class's own, independently written code:</p>
+<ul>
+<li><code>getDescription()</code> returns <code>"Archived without resolution"</code>.</li>
+<li><code>isTerminal()</code> returns <code>true</code> — an archived record has no further legal move except staying archived.</li>
+<li><code>canTransitionTo(DLQState nextState)</code> returns <code>nextState instanceof ArchivedState</code> — only a self-transition is legal; this is why, later, <code>record.transitionTo(new PendingReviewState())</code> from an <code>ArchivedState</code> fails and <code>record.transitionTo(new ArchivedState())</code> succeeds.</li>
+<li><code>toString()</code> returns <code>"ARCHIVED"</code>.</li>
+</ul>
+<hr />
+<h3><code>state/concrete/AutoRecoveredState.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.state.concrete;
+
+import com.realusecase.patterns.state.DLQState;
+
+public class AutoRecoveredState implements DLQState {
+
+    @Override
+    public String getDescription() {
+        return &quot;Automatically recovered&quot;;
+    }
+
+    @Override
+    public boolean isTerminal() {
+        return true;
+    }
+
+    @Override
+    public boolean canTransitionTo(DLQState nextState) {
+        return nextState instanceof AutoRecoveredState;
+    }
+
+    @Override
+    public String toString() {
+        return &quot;AUTO_RECOVERED&quot;;
+    }
+}
+</code></pre>
+<p>Same shape again, same independence of code:</p>
+<ul>
+<li><code>getDescription()</code> returns <code>"Automatically recovered"</code>.</li>
+<li><code>isTerminal()</code> returns <code>true</code> — once a self-healing pipeline has recovered the record, the case is closed.</li>
+<li><code>canTransitionTo(DLQState nextState)</code> returns <code>nextState instanceof AutoRecoveredState</code> — self-transition only.</li>
+<li><code>toString()</code> returns <code>"AUTO_RECOVERED"</code>.</li>
+</ul>
+<hr />
+<h3><code>DLQRecord.java</code> (the Context)</h3>
+<pre><code class="language-java">package com.realusecase.patterns.state;
+
+import com.realusecase.patterns.state.concrete.PendingReviewState;
+
+public class DLQRecord {
+
+    private final String id;
+    private DLQState state = new PendingReviewState();
+
+    public DLQRecord(String id) {
+        this.id = id;
+    }
+
+    public String getId() {
+        return id;
+    }
+
+    public DLQState getState() {
+        return state;
+    }
+
+    public void transitionTo(DLQState nextState) {
+        if (!state.canTransitionTo(nextState)) {
+            throw new IllegalStateException(
+                    &quot;Illegal DLQ status transition: &quot; + state + &quot; -&gt; &quot; + nextState);
+        }
+        state = nextState;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.state;</code> — same package as the <code>DLQState</code> interface, so <code>DLQRecord</code> can reference it without an import.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>import com.realusecase.patterns.state.concrete.PendingReviewState;</code> — the one concrete state the context needs to know about directly: the initial state every new record starts in; this is the only import needed because every other state arrives as a parameter typed <code>DLQState</code>.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>public class DLQRecord {</code> — opens the class; this is the <strong>Context</strong> in the State pattern — it holds the current state and forwards behaviour to it.</li>
+<li><em>(blank line)</em> — visual separation before fields.</li>
+<li><code>private final String id;</code> — an immutable identifier for the record; unchanged from the previous design.</li>
+<li><code>private DLQState state = new PendingReviewState();</code> — the field is now typed <code>DLQState</code> (the interface), not a concrete class — this is what allows the field to hold <em>any</em> implementer and lets <code>canTransitionTo</code> dispatch polymorphically; it is initialised to a freshly constructed <code>PendingReviewState</code> object, so every new DLQ record starts its lifecycle awaiting manual review, same as before.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>public DLQRecord(String id) {</code> — opens the constructor; unchanged in shape from the previous design.</li>
+<li><code>this.id = id;</code> — assigns the parameter to the final field.</li>
+<li><code>}</code> — closes the constructor.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>public String getId() {</code> — opens the id accessor.</li>
+<li><code>return id;</code> — returns the identifier.</li>
+<li><code>}</code> — closes <code>getId</code>.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>public DLQState getState() {</code> — opens the accessor for the current state object; renamed from <code>getStatus()</code> to <code>getState()</code> to match the new field name and the State-pattern vocabulary (the field now holds a <em>state object</em>, not a <em>status value</em>).</li>
+<li><code>return state;</code> — returns the currently referenced <code>DLQState</code> implementer; callers receive an interface reference — they can call <code>getDescription()</code>, <code>isTerminal()</code>, or print it (which invokes the concrete class's <code>toString()</code>), but they cannot see which concrete class it is without an <code>instanceof</code> check.</li>
+<li><code>}</code> — closes <code>getState</code>.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>public void transitionTo(DLQState nextState) {</code> — opens the sole method through which callers advance the state; the parameter is <code>DLQState</code>, so any concrete state object — including a brand-new one the client just constructed — can be passed in.</li>
+<li><code>if (!state.canTransitionTo(nextState)) {</code> — this is the polymorphic delegation at the heart of the pattern: <code>state</code> is a <code>DLQState</code>-typed field, but at runtime it references one specific concrete object (a <code>PendingReviewState</code>, an <code>ArchivedState</code>, etc.); the JVM looks up that object's <em>actual</em> class and calls <em>its</em> <code>canTransitionTo</code> override — a <code>DLQRecord</code> in <code>ArchivedState</code> and a <code>DLQRecord</code> in <code>PendingReviewState</code> execute genuinely different machine code on this exact same line.</li>
+<li><code>throw new IllegalStateException(</code> — throws an unchecked exception, unchanged rationale from the previous design: illegal transitions are programming or upstream data errors, not expected recoverable conditions.</li>
+<li><code>"Illegal DLQ status transition: " + state + " -&gt; " + nextState);</code> — builds the diagnostic message; <code>state</code> and <code>nextState</code> are concatenated via their <code>toString()</code> overrides, so the message reads <code>ARCHIVED -&gt; PENDING_REVIEW</code> exactly as before, even though <code>state</code> is now an object reference, not an enum constant.</li>
+<li><code>}</code> — closes the <code>if</code>-block.</li>
+<li><code>state = nextState;</code> — advances the state by reassigning the field to reference the new object; this is the only line that mutates <code>state</code>; after this line, every future <code>canTransitionTo</code> call dispatches to the newly assigned object's own override — this is literally the object "changing its class" from the outside observer's point of view, which is the textbook description of the State pattern's effect.</li>
+<li><code>}</code> — closes <code>transitionTo</code>.</li>
+<li><code>}</code> — closes the class body.</li>
+</ul>
+<hr />
+<h3><code>StateDesignPattern.java</code> (the Client)</h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.state.DLQRecord;
+import com.realusecase.patterns.state.concrete.ArchivedState;
+import com.realusecase.patterns.state.concrete.PendingReviewState;
+
+public class StateDesignPattern {
+
+    public static void main(String[] args) {
+        DLQRecord record = new DLQRecord(&quot;dlq-1&quot;);
+        System.out.println(record.getId() + &quot; status: &quot; + record.getState());
+
+        record.transitionTo(new ArchivedState());
+        System.out.println(&quot;after archive: &quot; + record.getState());
+
+        try {
+            record.transitionTo(new PendingReviewState());
+        } catch (IllegalStateException e) {
+            System.out.println(&quot;rejected: &quot; + e.getMessage());
+        }
+
+        record.transitionTo(new ArchivedState());
+        System.out.println(&quot;self transition ok: &quot; + record.getState());
+        System.out.println(&quot;PENDING_REVIEW terminal: &quot; + new PendingReviewState().isTerminal()
+                + &quot;, ARCHIVED terminal: &quot; + new ArchivedState().isTerminal());
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — declares the driver class in the parent package, separated from the state types.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>import com.realusecase.patterns.state.DLQRecord;</code> — brings the context class into scope.</li>
+<li><code>import com.realusecase.patterns.state.concrete.ArchivedState;</code> — brings the concrete <code>ArchivedState</code> class into scope; the client now imports concrete state classes directly, because with no enum left, constructing a target state means calling <code>new</code> on one of these classes.</li>
+<li><code>import com.realusecase.patterns.state.concrete.PendingReviewState;</code> — brings the concrete <code>PendingReviewState</code> class into scope for the same reason.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>public class StateDesignPattern {</code> — opens the driver class; <code>public</code> is required for the JVM to locate the entry point.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>public static void main(String[] args) {</code> — the JVM entry point.</li>
+<li><code>DLQRecord record = new DLQRecord("dlq-1");</code> — creates a single DLQ record with id <code>"dlq-1"</code>; after construction, <code>record.state</code> references a freshly constructed <code>PendingReviewState</code>.</li>
+<li><code>System.out.println(record.getId() + " status: " + record.getState());</code> — prints the initial state; string concatenation invokes <code>PendingReviewState.toString()</code>, which returns <code>"PENDING_REVIEW"</code>.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>record.transitionTo(new ArchivedState());</code> — constructs a brand-new <code>ArchivedState</code> object and attempts to transition to it; inside <code>transitionTo</code>, <code>state</code> (a <code>PendingReviewState</code>) has its <code>canTransitionTo</code> called with this new <code>ArchivedState</code> as the argument; <code>PendingReviewState</code>'s <code>instanceof</code> chain includes <code>ArchivedState</code>, so it returns <code>true</code>, and <code>state</code> is reassigned to reference the new <code>ArchivedState</code> object.</li>
+<li><code>System.out.println("after archive: " + record.getState());</code> — confirms the transition succeeded by printing the new state's <code>toString()</code>, <code>"ARCHIVED"</code>.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>try {</code> — opens a try-block to catch the expected rejection on an illegal transition.</li>
+<li><code>record.transitionTo(new PendingReviewState());</code> — constructs a new <code>PendingReviewState</code> object and attempts to move to it; <code>state</code> is currently the <code>ArchivedState</code> from the previous step, so <code>ArchivedState.canTransitionTo</code> executes — its single-term check <code>nextState instanceof ArchivedState</code> evaluates <code>false</code> because the argument is a <code>PendingReviewState</code>; <code>transitionTo</code> throws <code>IllegalStateException</code>.</li>
+<li><code>} catch (IllegalStateException e) {</code> — catches the specific unchecked exception <code>transitionTo</code> throws on illegal moves.</li>
+<li><code>System.out.println("rejected: " + e.getMessage());</code> — prints the rejection message built inside <code>transitionTo</code>, which reads <code>Illegal DLQ status transition: ARCHIVED -&gt; PENDING_REVIEW</code> because both operands print via their own <code>toString()</code> overrides.</li>
+<li><code>}</code> — closes the try-catch block.</li>
+<li><em>(blank line)</em> — visual separation.</li>
+<li><code>record.transitionTo(new ArchivedState());</code> — attempts a self-transition; <code>state</code> is still the <code>ArchivedState</code> from two steps ago; a brand-new <code>ArchivedState</code> object is passed as the argument; <code>ArchivedState.canTransitionTo</code> evaluates <code>nextState instanceof ArchivedState</code> — <code>true</code>, because the check is by <em>type</em>, not by object identity, so a <em>different</em> <code>ArchivedState</code> instance still satisfies it; <code>state</code> is reassigned to this new object.</li>
+<li><code>System.out.println("self transition ok: " + record.getState());</code> — confirms the self-transition was accepted; prints <code>"ARCHIVED"</code>.</li>
+<li><code>System.out.println("PENDING_REVIEW terminal: " + new PendingReviewState().isTerminal()</code> — starts a two-part print; constructs a throwaway <code>PendingReviewState</code> purely to query <code>isTerminal()</code>, which returns the hard-coded <code>false</code> from that class's own override — no dependency on <code>record</code>'s current state at all.</li>
+<li><code>+ ", ARCHIVED terminal: " + new ArchivedState().isTerminal());</code> — continues the string; constructs a throwaway <code>ArchivedState</code> and queries <code>isTerminal()</code>, returning the hard-coded <code>true</code> from that class's override; the closing <code>)</code> closes <code>println</code>, and <code>;</code> ends the statement.</li>
+<li><code>}</code> — closes the <code>main</code> method body.</li>
+<li><code>}</code> — closes the <code>StateDesignPattern</code> class body.</li>
+</ul>
+<hr />
+<h2>Why these design decisions</h2>
+<p><strong>Why the State pattern at all?</strong>
+A naive implementation would place a <code>switch</code> or a long <code>if-else</code> chain inside <code>DLQRecord.transitionTo</code>, enumerating every legal pair.
+Adding a new status would require editing that switch in at least two places.
+The State pattern inverts this: each stage is its own authority on where it can go, so adding a new stage means adding one new class implementing <code>DLQState</code> — no existing state class changes.</p>
+<p><strong>Why was this rewritten from an enum to a class-per-state design?</strong>
+The previous version (<code>DLQStatus</code>, a single enum) <em>looked</em> like the State pattern because each constant carried different data (<code>allowedNext</code>), but every constant executed the exact same method bodies — <code>canTransitionTo</code> and <code>terminal()</code> were single pieces of code, shared by all four constants, that branched only by reading a per-constant <code>Set&lt;String&gt;</code> field. That is data-driven variation, not polymorphic dispatch: there was exactly one <code>canTransitionTo(DLQStatus)</code> method body in the whole program. Genuine GoF State requires each state to be its own class/object implementing a common interface, with the context delegating to whichever object it currently holds and each object running <em>different code</em>, not different data through the same code. This rewrite gives every DLQ lifecycle stage its own class (<code>PendingReviewState</code>, <code>ResolvedState</code>, <code>ArchivedState</code>, <code>AutoRecoveredState</code>) implementing <code>DLQState</code>, each with an independently written <code>canTransitionTo</code> body — a four-way <code>instanceof</code> chain in <code>PendingReviewState</code>, a single-term self-check in each of the three terminal classes. <code>DLQRecord.transitionTo</code> now calls <code>state.canTransitionTo(nextState)</code> where <code>state</code> is declared as the <code>DLQState</code> interface type — the JVM's virtual dispatch decides, at runtime, whose code actually runs. This is structurally identical to this repository's canonical GoF cousin, <code>Behavioral/State_Design_Pattern</code>, which models a traffic light with <code>ITrafficLightState</code> + <code>RedLightState</code>/<code>GreenLightState</code>/<code>YellowLightState</code>.</p>
+<p><strong>Why an interface (<code>DLQState</code>) rather than an abstract class?</strong>
+There is no shared field and no shared method body to hoist into a common superclass — every method genuinely differs per state. An interface expresses exactly that: a contract with zero shared implementation, forcing every concrete class to supply its own logic. (Contrast this with the sibling <code>Factory_Design__Pattern</code>, where the abstract creator <em>does</em> share a real algorithm across subclasses (<code>render()</code>) — that shared code is why that module uses an abstract class instead of an interface.)</p>
+<p><strong>Why does each concrete state construct its <code>instanceof</code> checks against sibling classes by name, instead of some shared lookup?</strong>
+That direct, per-class coupling to named sibling classes is intentional and is exactly what distinguishes this from the old data-driven design: each state's rules are its own code, not a shared algorithm parameterized by data. The cost is that the four classes must be compiled together and each transition rule is visible only by reading that one class — which is an acceptable, explicit trade-off for a small, fixed set of lifecycle stages.</p>
+<p><strong>Why does <code>canTransitionTo</code> use <code>instanceof</code> rather than object-identity (<code>==</code>) or a <code>name()</code>-style comparison?</strong>
+There is no longer a <code>name()</code> method (no enum), and <code>==</code> would only work if the exact same object instance were compared, which the design does not guarantee (the client constructs fresh state objects for each transition, e.g. <code>new ArchivedState()</code>). <code>instanceof</code> checks the runtime <em>type</em> of the argument, which is exactly "is the target the same kind of state as this one," independent of object identity — this is what makes <code>record.transitionTo(new ArchivedState())</code> succeed as a self-transition even though it is a <em>different</em> <code>ArchivedState</code> object each time.</p>
+<p><strong>Why does <code>toString()</code> matter here?</strong>
+<code>DLQRecord.transitionTo</code>'s exception message and every <code>println</code> in the client concatenate <code>DLQState</code> references directly into strings. Without an overridden <code>toString()</code>, every concrete class would fall back to <code>Object.toString()</code> (e.g. <code>PendingReviewState@1b6d3586</code>), which would break both the human-readable output and the exact wording of exception messages that downstream code or logs might match on. Each concrete class overrides <code>toString()</code> to return its own status name, replicating what <code>Enum.toString()</code> used to give for free.</p>
+<p><strong>Why <code>IllegalStateException</code> rather than a checked exception?</strong>
+Unchanged rationale from the previous design: illegal state transitions are programming errors or upstream data errors, not expected recoverable conditions, so an unchecked exception is idiomatic.</p>
+<p><strong>Trade-offs:</strong>
+- The class-per-state design has more files (one interface + four classes instead of one enum) and requires each state class to explicitly <code>import</code> its siblings for the <code>instanceof</code> checks — more boilerplate than a single enum with per-constant data.
+- Losing the enum also loses <code>values()</code>, <code>ordinal()</code>, <code>EnumMap</code>/<code>EnumSet</code> support, and switch-on-enum syntax; none of those were used here, but a caller who wanted to iterate "all possible states" would need to maintain that list separately (e.g. a small registry class), whereas <code>DLQStatus.values()</code> gave it for free.
+- In exchange, every state's behaviour is now independently testable, independently extensible (a new stage with a side effect on entry, for example, just overrides more of the interface or adds new methods to it), and dispatch is genuinely polymorphic — the property this module exists to demonstrate.</p>
+<hr />
+<h2>Execution flow (step-by-step trace of what happens when <code>main()</code> runs)</h2>
+<ol>
+<li><code>new DLQRecord("dlq-1")</code> constructs a record; <code>id = "dlq-1"</code>, <code>state</code> references a new <code>PendingReviewState</code> object.</li>
+<li><code>println</code> prints the id and initial state: <code>record.getState()</code> returns that <code>PendingReviewState</code>, whose <code>toString()</code> returns <code>"PENDING_REVIEW"</code> → <code>dlq-1 status: PENDING_REVIEW</code>.</li>
+<li><code>transitionTo(new ArchivedState())</code> — inside: <code>state.canTransitionTo(nextState)</code> dispatches to <code>PendingReviewState.canTransitionTo</code>; its <code>instanceof</code> chain includes <code>ArchivedState</code> → returns <code>true</code>. Guard passes. <code>state</code> is reassigned to reference the new <code>ArchivedState</code> object.</li>
+<li><code>println</code> prints: <code>after archive: ARCHIVED</code> (via <code>ArchivedState.toString()</code>).</li>
+<li><code>transitionTo(new PendingReviewState())</code> — inside: <code>state.canTransitionTo(nextState)</code> now dispatches to <code>ArchivedState.canTransitionTo</code>; its single-term check <code>nextState instanceof ArchivedState</code> evaluates <code>false</code> (the argument is a <code>PendingReviewState</code>). Guard fails. <code>IllegalStateException</code> thrown with message <code>"Illegal DLQ status transition: ARCHIVED -&gt; PENDING_REVIEW"</code> (both operands stringified via their own <code>toString()</code>).</li>
+<li><code>catch</code> block prints: <code>rejected: Illegal DLQ status transition: ARCHIVED -&gt; PENDING_REVIEW</code>.</li>
+<li><code>transitionTo(new ArchivedState())</code> — inside: <code>state</code> is still the <code>ArchivedState</code> from step 3; dispatches to <code>ArchivedState.canTransitionTo</code>; the new argument is also an <code>ArchivedState</code> instance, so <code>nextState instanceof ArchivedState</code> → <code>true</code>. Guard passes. <code>state</code> is reassigned to this new <code>ArchivedState</code> object (a different object, same type).</li>
+<li><code>println</code> prints: <code>self transition ok: ARCHIVED</code>.</li>
+<li><code>new PendingReviewState().isTerminal()</code> — constructs a fresh, unrelated <code>PendingReviewState</code> and calls its override directly; returns the hard-coded <code>false</code>.</li>
+<li><code>new ArchivedState().isTerminal()</code> — constructs a fresh, unrelated <code>ArchivedState</code> and calls its override directly; returns the hard-coded <code>true</code>.</li>
+<li><code>println</code> prints: <code>PENDING_REVIEW terminal: false, ARCHIVED terminal: true</code>.</li>
+</ol>
+<hr />
+<h2>Expected output</h2>
+<p>Captured from a real run (<code>JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64 mvn -o clean compile</code> followed by running <code>com.realusecase.patterns.StateDesignPattern</code>):</p>
+<pre><code>dlq-1 status: PENDING_REVIEW
+after archive: ARCHIVED
+rejected: Illegal DLQ status transition: ARCHIVED -&gt; PENDING_REVIEW
+self transition ok: ARCHIVED
+PENDING_REVIEW terminal: false, ARCHIVED terminal: true
+</code></pre>
+<p>This is byte-for-byte identical to the output of the previous enum-based implementation — the rewrite changes <em>how</em> the behaviour is achieved (polymorphic dispatch instead of a shared method reading per-constant data), not <em>what</em> the behaviour is.</p>
+<hr />
+<h2>How to run</h2>
+<pre><code class="language-bash"># from the module root
+JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64 mvn -o clean package -f pom.xml
+
+JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64 java -cp target/classes com.realusecase.patterns.StateDesignPattern
+</code></pre>
+<p>If the parent reactor POM is needed for the offline build:</p>
+<pre><code class="language-bash"># from the repo root (parent pom.xml)
+JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64 mvn -o clean package -pl RealUseCase_Behavioral/RealUseCase_State_Design_Pattern
+
+JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64 java -cp RealUseCase_Behavioral/RealUseCase_State_Design_Pattern/target/classes \
+     com.realusecase.patterns.StateDesignPattern
+</code></pre>
+<hr />
+<h2>Other real-world problems this pattern can solve</h2>
+<table>
+<thead>
+<tr>
+<th>Domain</th>
+<th>States</th>
+<th>Illegal transition example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Order lifecycle</strong></td>
+<td><code>CREATED -&gt; PAID -&gt; SHIPPED -&gt; DELIVERED -&gt; REFUNDED</code></td>
+<td><code>DELIVERED -&gt; CREATED</code></td>
+</tr>
+<tr>
+<td><strong>CI/CD pipeline job</strong></td>
+<td><code>QUEUED -&gt; RUNNING -&gt; SUCCESS / FAILED -&gt; RETRYING</code></td>
+<td><code>SUCCESS -&gt; RUNNING</code></td>
+</tr>
+<tr>
+<td><strong>Ticket / issue tracker</strong></td>
+<td><code>OPEN -&gt; IN_PROGRESS -&gt; IN_REVIEW -&gt; CLOSED -&gt; REOPENED</code></td>
+<td><code>CLOSED -&gt; IN_REVIEW</code></td>
+</tr>
+<tr>
+<td><strong>Payment transaction</strong></td>
+<td><code>INITIATED -&gt; AUTHORISED -&gt; CAPTURED -&gt; REFUNDED / VOIDED</code></td>
+<td><code>REFUNDED -&gt; CAPTURED</code></td>
+</tr>
+<tr>
+<td><strong>Document approval</strong></td>
+<td><code>DRAFT -&gt; SUBMITTED -&gt; APPROVED / REJECTED -&gt; PUBLISHED</code></td>
+<td><code>PUBLISHED -&gt; DRAFT</code></td>
+</tr>
+<tr>
+<td><strong>User account</strong></td>
+<td><code>ACTIVE -&gt; SUSPENDED -&gt; BANNED</code></td>
+<td><code>BANNED -&gt; ACTIVE</code></td>
+</tr>
+<tr>
+<td><strong>Network connection</strong></td>
+<td><code>CONNECTING -&gt; CONNECTED -&gt; DISCONNECTING -&gt; DISCONNECTED</code></td>
+<td><code>DISCONNECTED -&gt; DISCONNECTING</code></td>
+</tr>
+</tbody>
+</table>
+<p>In every case the pattern delivers the same benefit: each state is its own class owning its own outgoing edges via real code, no central switch statement exists, and adding a new state never requires touching existing state classes — only adding one new class and, where relevant, one new <code>instanceof</code> branch in the states that should legally reach it.</p></body></html>

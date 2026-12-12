@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Flyweight Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="flyweight-design-pattern-structural">Flyweight Design Pattern (Structural)</h1>
+<p>Share a single instance of an expensive object across many consumers by separating intrinsic (shared) state from extrinsic (caller-supplied) state.</p>
+<h2 id="intent">Intent</h2>
+<p>The Flyweight pattern addresses the cost of creating many fine-grained objects that share identical configuration. Instead of allocating a fresh instance every time a piece of code asks for an object, a factory looks up a pre-existing instance keyed on the configuration and returns the same reference.</p>
+<p>This reduces heap pressure and initialization overhead when the object is expensive to construct (e.g., a Jackson <code>ObjectMapper</code>, a database connection, a compiled regex). The caller receives a logically distinct object but shares the same physical instance with every other caller that passed the same key.</p>
+<p>The pattern cleanly separates <strong>intrinsic state</strong> (stored inside the flyweight, shared, immutable) from <strong>extrinsic state</strong> (supplied by the caller at use time, not stored).</p>
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>Jackson's <code>ObjectMapper</code> is one of the most expensive objects to build in a Java service — it scans classpath modules, registers serializers, and builds reflection caches. A common production mistake is calling <code>new ObjectMapper()</code> inside a per-request code path, creating thousands of instances per second.</p>
+<p>A microservice team notices heap churn and GC pauses correlated with JSON serialization. Profiling shows tens of thousands of <code>ObjectMapper</code> instances per minute, each identical except for the label "default" or "strict". The fix: one factory, one instance per config label, shared forever.</p>
+<p>This project models exactly that scenario. <code>SharedObjectMapper</code> wraps a configuration string as intrinsic state. <code>ObjectMapperFlyweightFactory</code> pools them by that string key. Callers simply declare which configuration they need; the factory guarantees they receive the same object every time.</p>
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>Three roles collaborate:</p>
+<ul>
+<li><strong>Flyweight</strong> — the shared object. Holds only intrinsic (config-time) state. Must be safe to share across threads once constructed.</li>
+<li><strong>FlyweightFactory</strong> — owns the pool. On every request it checks the pool first; only constructs a new flyweight on a cache miss. Controls the lifecycle of all shared instances.</li>
+<li><strong>Client</strong> — calls the factory with a key and uses the returned flyweight. The client does not know (or care) whether it received a new or recycled instance.</li>
+</ul>
+<p>The factory's pool is the central invariant: two calls with the same key return <code>==</code> identical references. Two calls with different keys return distinct instances. This makes the pattern detectable and testable through reference equality.</p>
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code>  ┌─────────────────────────────────────────┐
+  │          FlyweightDesignPattern         │  &lt;&lt;Client&gt;&gt;
+  ├─────────────────────────────────────────┤
+  │ + main(args: String[]) : void           │
+  └────────────────┬────────────────────────┘
+                   │ calls forConfig(String)
+                   ▼
+  ┌─────────────────────────────────────────────────────┐
+  │           ObjectMapperFlyweightFactory              │  &lt;&lt;FlyweightFactory&gt;&gt;
+  ├─────────────────────────────────────────────────────┤
+  │ - POOL : Map&lt;String, SharedObjectMapper&gt;  (static)  │
+  ├─────────────────────────────────────────────────────┤
+  │ - ObjectMapperFlyweightFactory()                    │
+  │ + forConfig(config: String) : SharedObjectMapper    │  synchronized
+  └─────────────────────────┬───────────────────────────┘
+                             │ creates / returns
+                             ▼
+  ┌──────────────────────────────────────────┐
+  │           SharedObjectMapper             │  &lt;&lt;Flyweight&gt;&gt;
+  ├──────────────────────────────────────────┤
+  │ - config : String   (intrinsic state)    │
+  ├──────────────────────────────────────────┤
+  │ + SharedObjectMapper(config: String)     │
+  │ + getConfig() : String                   │
+  └──────────────────────────────────────────┘
+</code></pre>
+<h2 id="the-players">The players</h2>
+<table>
+<thead>
+<tr>
+<th>Class</th>
+<th>GoF Role</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SharedObjectMapper</code></td>
+<td>Flyweight</td>
+<td>Holds the configuration string (intrinsic state). Is the shared instance that every caller with the same config key references. Immutable after construction.</td>
+</tr>
+<tr>
+<td><code>ObjectMapperFlyweightFactory</code></td>
+<td>FlyweightFactory</td>
+<td>Owns and populates the <code>POOL</code> map. Guarantees that one config key maps to exactly one <code>SharedObjectMapper</code> instance. Prevents external instantiation via a private constructor.</td>
+</tr>
+<tr>
+<td><code>FlyweightDesignPattern</code></td>
+<td>Client</td>
+<td>Exercises the factory with two "default" requests and one "strict" request, then asserts the identity guarantees using <code>==</code> and <code>!=</code>.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="sharedobjectmapperjava"><code>SharedObjectMapper.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.flyweight;
+
+public class SharedObjectMapper {
+
+    private final String config;
+
+    public SharedObjectMapper(String config) {
+        this.config = config;
+    }
+
+    public String getConfig() {
+        return config;
+    }
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.flyweight;</code> — Declares the Java package for this file. It scopes the class inside the <code>flyweight</code> sub-package of the project, keeping pattern classes isolated from the entry-point package.</li>
+<li><em>(blank line)</em> — Separates the package declaration from the class body, following standard Java source conventions for readability.</li>
+<li><code>public class SharedObjectMapper {</code> — Declares a public top-level class named <code>SharedObjectMapper</code>. <code>public</code> is required so the factory (in the same package) and the client (in the parent package) can both reference this type. The opening brace begins the class body.</li>
+<li><em>(blank line)</em> — Visual separation between the class declaration and its first member.</li>
+<li><code>private final String config;</code> — <code>private</code> prevents direct field access from outside the class, enforcing encapsulation. <code>final</code> guarantees the field is assigned exactly once (in the constructor) and never mutated afterwards — a critical flyweight requirement because multiple threads share this instance and must not see inconsistent state. The field holds the <em>intrinsic state</em> of the flyweight: the configuration label that determined which instance was fetched from the pool.</li>
+<li><em>(blank line)</em> — Visual separation between the field declaration and the constructor.</li>
+<li><code>public SharedObjectMapper(String config) {</code> — Declares the sole constructor. It is <code>public</code> because the factory calls it via a method reference (<code>SharedObjectMapper::new</code>) from the same package. The parameter <code>config</code> is the string key supplied by the caller — it becomes the intrinsic state. The opening brace begins the constructor body.</li>
+<li><code>this.config = config;</code> — Assigns the constructor parameter to the instance field. <code>this.config</code> unambiguously refers to the field when both the field and the parameter share the name <code>config</code>. This is the only write ever made to <code>config</code>, which is why <code>final</code> is valid.</li>
+<li><code>}</code> — Closes the constructor body.</li>
+<li><em>(blank line)</em> — Visual separation between the constructor and the accessor method.</li>
+<li><code>public String getConfig() {</code> — Declares an accessor (getter) for the <code>config</code> field. It is <code>public</code> so any caller can inspect which configuration profile this flyweight represents — useful for logging, diagnostics, or assertions. The opening brace begins the method body.</li>
+<li><code>return config;</code> — Returns the intrinsic state value. Since <code>config</code> is final and <code>String</code> is immutable in Java, this is inherently thread-safe — no defensive copy is needed.</li>
+<li><code>}</code> — Closes the <code>getConfig()</code> method body.</li>
+<li><code>}</code> — Closes the <code>SharedObjectMapper</code> class body.</li>
+</ul>
+<hr />
+<h3 id="objectmapperflyweightfactoryjava"><code>ObjectMapperFlyweightFactory.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.flyweight;
+
+import java.util.HashMap;
+import java.util.Map;
+
+public class ObjectMapperFlyweightFactory {
+
+    private static final Map&lt;String, SharedObjectMapper&gt; POOL = new HashMap&lt;&gt;();
+
+    private ObjectMapperFlyweightFactory() {
+    }
+
+    public static synchronized SharedObjectMapper forConfig(String config) {
+        return POOL.computeIfAbsent(config, SharedObjectMapper::new);
+    }
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.flyweight;</code> — Declares the same package as <code>SharedObjectMapper</code>, placing both the factory and the flyweight in the same compilation unit scope. This means the factory can call <code>SharedObjectMapper</code>'s public constructor without any import.</li>
+<li><em>(blank line)</em> — Separates the package declaration from import statements, per Java style convention.</li>
+<li><code>import java.util.HashMap;</code> — Brings <code>HashMap</code> into scope. <code>HashMap</code> is the concrete implementation used to back the pool — chosen because average O(1) lookup by string key is the performance property the pattern requires.</li>
+<li><code>import java.util.Map;</code> — Brings the <code>Map</code> interface into scope. The field is declared as <code>Map</code> (interface type) rather than <code>HashMap</code> (concrete type), following the "program to an interface" principle — the implementation could be swapped to <code>ConcurrentHashMap</code> or <code>LinkedHashMap</code> without changing the field declaration.</li>
+<li><em>(blank line)</em> — Separates imports from the class declaration.</li>
+<li><code>public class ObjectMapperFlyweightFactory {</code> — Declares the factory class as <code>public</code> so the client in the parent package can call its static method. The opening brace begins the class body.</li>
+<li><em>(blank line)</em> — Visual whitespace before the first field declaration.</li>
+<li><code>private static final Map&lt;String, SharedObjectMapper&gt; POOL = new HashMap&lt;&gt;();</code> — <code>private</code> hides the pool from all external code — no caller can bypass the factory and manipulate the map directly. <code>static</code> makes it a class-level (not per-instance) field; because the constructor is private there is no instance, so static is the only sensible choice. <code>final</code> means the <em>reference</em> to the map is never reassigned (though the map's contents are mutated via <code>computeIfAbsent</code>). The all-uppercase name <code>POOL</code> follows Java's constant naming convention for <code>static final</code> fields. The generic parameter <code>&lt;String, SharedObjectMapper&gt;</code> keys flyweights by their configuration string. <code>new HashMap&lt;&gt;()</code> uses the diamond operator to infer type arguments, initialising the pool eagerly at class-loading time so it is ready before the first <code>forConfig</code> call.</li>
+<li><em>(blank line)</em> — Visual separation between the field and the constructor.</li>
+<li><code>private ObjectMapperFlyweightFactory() {</code> — Declares a private no-arg constructor. This is the standard technique for preventing instantiation of a utility/factory class — since all behaviour is accessed via static methods, there is no reason any code should ever hold an instance of this class. Making the constructor private enforces this contract at compile time. The opening brace begins the constructor body.</li>
+<li><code>}</code> — Closes the private constructor body. The body is intentionally empty — the constructor's purpose is prohibition, not initialisation.</li>
+<li><em>(blank line)</em> — Visual separation between the constructor and the factory method.</li>
+<li><code>public static synchronized SharedObjectMapper forConfig(String config) {</code> — <code>public</code> makes the method callable from any class. <code>static</code> is required because the class has no instances; static methods are the only way to expose behaviour. <code>synchronized</code> acquires the intrinsic lock on the <code>ObjectMapperFlyweightFactory</code> class object before entering the method body — this prevents two threads from simultaneously detecting a cache miss and each creating their own instance, which would break the shared-instance guarantee. The return type <code>SharedObjectMapper</code> advertises exactly what the caller will receive. The name <code>forConfig</code> reads naturally at the call site. The parameter <code>config</code> is the pool key — it represents the intrinsic identity of the desired flyweight. The opening brace begins the method body.</li>
+<li><code>return POOL.computeIfAbsent(config, SharedObjectMapper::new);</code> — <code>POOL.computeIfAbsent(key, mappingFunction)</code> is a <code>Map</code> method (Java 8+). It atomically checks whether <code>key</code> already exists in the map. If it does, it returns the existing value without calling the mapping function. If it does not, it calls the mapping function with the key as the argument, stores the result, and returns the newly stored value. The mapping function <code>SharedObjectMapper::new</code> is a constructor reference equivalent to <code>k -&gt; new SharedObjectMapper(k)</code>. This means the config string is passed directly to the constructor, populating the <code>config</code> field. The single-line implementation is chosen because <code>computeIfAbsent</code> expresses the "get-or-create" pattern as a single, readable, atomic operation — no explicit <code>if (POOL.containsKey(…))</code> branching needed.</li>
+<li><code>}</code> — Closes the <code>forConfig</code> method body.</li>
+<li><code>}</code> — Closes the <code>ObjectMapperFlyweightFactory</code> class body.</li>
+</ul>
+<hr />
+<h3 id="flyweightdesignpatternjava"><code>FlyweightDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.flyweight.ObjectMapperFlyweightFactory;
+import com.realusecase.patterns.flyweight.SharedObjectMapper;
+
+public class FlyweightDesignPattern {
+
+    public static void main(String[] args) {
+        SharedObjectMapper a = ObjectMapperFlyweightFactory.forConfig(&quot;default&quot;);
+        SharedObjectMapper b = ObjectMapperFlyweightFactory.forConfig(&quot;default&quot;);
+        SharedObjectMapper c = ObjectMapperFlyweightFactory.forConfig(&quot;strict&quot;);
+        System.out.println(&quot;default shared: &quot; + (a == b));
+        System.out.println(&quot;different config new instance: &quot; + (a != c));
+    }
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — Declares the package for the entry-point class. It is the parent package of <code>com.realusecase.patterns.flyweight</code>, a common project layout: the <code>main</code> class lives at the package root; pattern-specific classes live in a named sub-package.</li>
+<li><em>(blank line)</em> — Separates the package declaration from the import block.</li>
+<li><code>import com.realusecase.patterns.flyweight.ObjectMapperFlyweightFactory;</code> — Brings the factory class into scope so it can be referenced by its simple name rather than the fully qualified name. Without this import the compiler would not resolve the name.</li>
+<li><code>import com.realusecase.patterns.flyweight.SharedObjectMapper;</code> — Brings the flyweight class into scope so the return type of <code>forConfig</code> can be used in variable declarations (<code>SharedObjectMapper a</code>, etc.).</li>
+<li><em>(blank line)</em> — Separates the import block from the class declaration.</li>
+<li><code>public class FlyweightDesignPattern {</code> — Declares the entry-point class as <code>public</code>. The JVM requires the class containing <code>main</code> to be public. The filename must match this class name exactly. The opening brace begins the class body.</li>
+<li><em>(blank line)</em> — Visual whitespace before the <code>main</code> method.</li>
+<li><code>public static void main(String[] args) {</code> — Declares the standard JVM entry point. <code>public</code> allows the JVM launcher to call the method from outside the class. <code>static</code> means no instance is needed. <code>void</code> indicates no return value. <code>String[] args</code> receives command-line arguments (none used here). The opening brace begins the method body.</li>
+<li><code>SharedObjectMapper a = ObjectMapperFlyweightFactory.forConfig("default");</code> — Declares local variable <code>a</code>. Calls <code>forConfig</code> with <code>"default"</code>. The pool is empty so a new <code>SharedObjectMapper("default")</code> is constructed, stored under key <code>"default"</code>, and returned. <code>a</code> holds a reference to that instance.</li>
+<li><code>SharedObjectMapper b = ObjectMapperFlyweightFactory.forConfig("default");</code> — Declares local variable <code>b</code>. Calls <code>forConfig</code> again with <code>"default"</code>. The pool already contains the key, so <code>computeIfAbsent</code> short-circuits and returns the existing instance. <code>b</code> holds the exact same object reference as <code>a</code>.</li>
+<li><code>SharedObjectMapper c = ObjectMapperFlyweightFactory.forConfig("strict");</code> — Declares local variable <code>c</code>. Calls <code>forConfig</code> with <code>"strict"</code>. No entry for <code>"strict"</code> exists; a new <code>SharedObjectMapper("strict")</code> is constructed, stored, and returned. <code>c</code> references a different object than <code>a</code> or <code>b</code>.</li>
+<li><code>System.out.println("default shared: " + (a == b));</code> — <code>System.out.println</code> writes a line to standard output. <code>(a == b)</code> uses the reference equality operator — it returns <code>true</code> if and only if <code>a</code> and <code>b</code> point to the same heap object. Because both were returned from the same pool entry, the result is <code>true</code>. String concatenation converts the boolean to <code>"true"</code> and prepends the label. This is the primary proof of the flyweight guarantee.</li>
+<li><code>System.out.println("different config new instance: " + (a != c));</code> — <code>(a != c)</code> is the negation of reference equality — returns <code>true</code> if the two references point to different objects. <code>a</code> was created for <code>"default"</code>, <code>c</code> for <code>"strict"</code> — they are distinct heap objects, so the result is <code>true</code>. This proves the complementary guarantee: different keys produce different instances.</li>
+<li><code>}</code> — Closes the <code>main</code> method body.</li>
+<li><code>}</code> — Closes the <code>FlyweightDesignPattern</code> class body.</li>
+</ul>
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why Flyweight was chosen.</strong> <code>ObjectMapper</code> (and objects like it — JAXB contexts, compiled regex patterns, database connections) carry expensive initialisation cost that is identical across all callers sharing the same configuration. Creating per-call instances wastes heap and GC budget. The Flyweight pattern moves the cost from O(calls) to O(distinct configs), which in practice is O(1) or O(small constant).</p>
+<p><strong>Why the pool uses <code>computeIfAbsent</code>.</strong> A naive implementation would use <code>containsKey</code> + <code>put</code>, but that is a two-step race condition under concurrency — two threads could both observe a cache miss and both create instances. <code>computeIfAbsent</code> is a single atomic map operation, and the enclosing <code>synchronized</code> on the method ensures the JVM-level lock is held across the check-and-insert, making the whole operation thread-safe.</p>
+<p><strong>Why the factory constructor is private.</strong> A utility class with only static members has no meaningful instance state. Allowing instantiation would be misleading. The private constructor is documentation-in-code: "you cannot and should not create an instance of this class."</p>
+<p><strong>Why the flyweight field is <code>final</code>.</strong> Shared objects must be immutable or thread-safe. Making <code>config</code> final guarantees that after the constructor completes, the field can never change — no locks are needed to safely read it from any thread.</p>
+<p><strong>Trade-offs.</strong><br />
+- The pool grows unboundedly. Every distinct config string occupies an entry forever. In production you would add eviction (e.g., Caffeine cache with TTL or max-size) if the config space is large.<br />
+- Method-level <code>synchronized</code> can be a bottleneck under extreme read concurrency. Replacing <code>HashMap</code> + method lock with <code>ConcurrentHashMap</code> (whose <code>computeIfAbsent</code> is already thread-safe with fine-grained locking) would scale better.<br />
+- No interface abstraction. The flyweight is a concrete class. In a larger system you would introduce an <code>IObjectMapper</code> interface so callers depend on the abstraction and the factory could return mocks in tests.</p>
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when main() runs)</h2>
+<ol>
+<li>JVM loads <code>FlyweightDesignPattern</code>. Static initialisation of <code>ObjectMapperFlyweightFactory</code> is triggered: <code>POOL</code> is created as an empty <code>HashMap&lt;String, SharedObjectMapper&gt;</code>.</li>
+<li><code>ObjectMapperFlyweightFactory.forConfig("default")</code> — thread acquires the class-level lock. <code>POOL.computeIfAbsent("default", SharedObjectMapper::new)</code> finds no entry. Invokes <code>new SharedObjectMapper("default")</code>. Constructor sets <code>config = "default"</code>. New instance stored in <code>POOL</code> under key <code>"default"</code>. Returned and assigned to <code>a</code>. Lock released.</li>
+<li><code>ObjectMapperFlyweightFactory.forConfig("default")</code> again — lock acquired. <code>computeIfAbsent("default", …)</code> finds the existing entry. Mapping function is not called. Existing instance returned and assigned to <code>b</code>. Lock released. <code>a</code> and <code>b</code> are now the same heap object.</li>
+<li><code>ObjectMapperFlyweightFactory.forConfig("strict")</code> — lock acquired. No entry for <code>"strict"</code>. Invokes <code>new SharedObjectMapper("strict")</code>. New instance stored under <code>"strict"</code>. Returned and assigned to <code>c</code>. Lock released. Pool now has two entries.</li>
+<li><code>a == b</code> is evaluated — both variables hold the same object reference. Result: <code>true</code>. Prints <code>default shared: true</code>.</li>
+<li><code>a != c</code> is evaluated — different heap objects. Result: <code>true</code>. Prints <code>different config new instance: true</code>.</li>
+<li><code>main()</code> returns. JVM shuts down. Both flyweight instances become eligible for garbage collection.</li>
+</ol>
+<h2 id="expected-output">Expected output</h2>
+<pre><code>default shared: true
+different config new instance: true
+</code></pre>
+<p>Both results are <code>true</code> because the Flyweight guarantee holds in both directions: same key yields the same instance (<code>a == b</code>), different key yields a different instance (<code>a != c</code>).</p>
+<h2 id="how-to-run">How to run</h2>
+<pre><code>mvn clean package -q
+java -cp target/classes com.realusecase.patterns.FlyweightDesignPattern
+</code></pre>
+<p>With the offline vendor tarball:</p>
+<pre><code>mvn -o -s /path/to/settings.xml clean package -q
+java -cp target/classes com.realusecase.patterns.FlyweightDesignPattern
+</code></pre>
+<p>No runtime dependencies are needed — the project has no third-party JARs. The <code>target/classes</code> classpath is sufficient.</p>
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ul>
+<li><strong>Jackson ObjectMapper pool</strong> — One shared mapper per serialization profile ("default", "snake_case", "date-formatted"). Created once; reused for every request.</li>
+<li><strong>JDBC Connection pooling</strong> — Database connections are expensive to open. A pool (HikariCP, c3p0) hands out existing connections and reclaims them — the Flyweight idea applied to stateful resources with a borrow/return lifecycle.</li>
+<li><strong>Thread-local Locale/DateFormat</strong> — <code>SimpleDateFormat</code> is not thread-safe, so a factory keyed on locale + pattern per thread ensures reuse without contention.</li>
+<li><strong>Compiled regex patterns</strong> — <code>Pattern.compile(regex)</code> is expensive. A factory backed by a <code>Map&lt;String, Pattern&gt;</code> compiles each expression once and shares the compiled pattern across all callers.</li>
+<li><strong>Font/Glyph caches in rendering engines</strong> — The canonical GoF example. Each unique character glyph is instantiated once; documents containing thousands of repeated characters share a single glyph object.</li>
+<li><strong>Spring bean singleton scope</strong> — Spring's default bean scope is the Flyweight pattern: the IoC container acts as the factory; the application context is the pool; each bean definition maps to exactly one instance.</li>
+<li><strong>Icon/image asset caches</strong> — UI frameworks cache loaded <code>BufferedImage</code> or <code>Icon</code> objects by filename. A toolbar with 30 buttons sharing 6 icons loads 6 images, not 30.</li>
+<li><strong>Interned string constants</strong> — Java's <code>String.intern()</code> and compile-time string literal pooling are implementations of the Flyweight pattern built into the JVM itself.</li>
+</ul>
+</body>
+</html>

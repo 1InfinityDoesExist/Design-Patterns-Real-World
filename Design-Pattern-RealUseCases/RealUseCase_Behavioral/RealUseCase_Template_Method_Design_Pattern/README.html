@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Template Method Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="template-method-design-pattern-behavioral">Template Method Design Pattern (Behavioral)</h1>
+<p>Defines the skeleton of an algorithm in a base class and lets subclasses fill in (or override) specific steps without changing the overall structure.</p>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>The Template Method pattern addresses the need to share a fixed algorithmic skeleton across multiple classes while allowing each class to vary certain steps of that algorithm. The abstract base class hard-codes the invariant parts of an algorithm and calls abstract (or hook) methods for the variant parts. Subclasses provide concrete implementations for those variant parts without touching the scaffolding that holds them together.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>In a real data-platform pipeline, every resource type — BigQuery tables, context stores, relational databases — must go through the same pre-processing contract before its payload reaches the persistence layer: normalise field names to a canonical casing so downstream SQL queries never break on mixed-case columns. What differs per resource type is what additional transformations (type coercions, field pruning, enrichment) each backend requires. The Template Method pattern captures this exactly: <code>processPayload()</code> guarantees the normalisation step runs for every processor, and the hook <code>transform()</code> gives each concrete processor the chance to bolt on its own logic afterwards.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>The pattern has three moving parts:</p>
+<ol>
+<li><strong>Template method</strong> — a <code>final</code> method on the abstract class that calls steps in a fixed sequence. Callers talk only to this method.</li>
+<li><strong>Abstract primitive operation</strong> — a method the subclass <em>must</em> implement (enforced by <code>abstract</code>). It provides identity information or mandatory logic.</li>
+<li><strong>Hook operation</strong> — a method the subclass <em>may</em> override. The abstract class provides a default (often no-op) implementation so a subclass that doesn't need the hook can ignore it safely.</li>
+</ol>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code>+--------------------------------------------+
+|      &lt;&lt;abstract&gt;&gt;                          |
+|      AbstractPayloadProcessor              |
+|--------------------------------------------|
+|  + processPayload(data) : List  &lt;&lt;final&gt;&gt;  |  &lt;-- template method
+|  # transform(data) : List       &lt;&lt;hook&gt;&gt;   |  &lt;-- optional override
+|  + resourceType() : String      &lt;&lt;abstract&gt;&gt;|  &lt;-- mandatory override
++--------------------------------------------+
+                    ^
+         __________|___________
+        |                      |
++------------------+   +------------------+
+| BigQueryPayload  |   | ContextPayload   |
+| Processor        |   | Processor        |
+|------------------|   |------------------|
+| resourceType()   |   | resourceType()   |
+|   = &quot;BIGQUERY&quot;   |   |   = &quot;CONTEXT&quot;    |
++------------------+   +------------------+
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>AbstractPayloadProcessor</code></strong> — the abstract base class that owns the template method <code>processPayload()</code>. It hard-codes the key-normalisation step and then delegates to the <code>transform()</code> hook. It also declares <code>resourceType()</code> as an abstract method that every processor must implement to identify itself.</li>
+<li><strong><code>BigQueryPayloadProcessor</code></strong> — a concrete processor for BigQuery resources. It identifies itself via <code>resourceType()</code> and inherits the default (pass-through) <code>transform()</code> behaviour.</li>
+<li><strong><code>ContextPayloadProcessor</code></strong> — a concrete processor for "context" resources. Same structure as the BigQuery processor, different identity string.</li>
+<li><strong><code>TemplateMethodDesignPattern</code></strong> — the driver class containing <code>main()</code>. It constructs both processors, feeds them the same payload, and prints their output, demonstrating polymorphic dispatch through the shared template.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="abstractpayloadprocessorjava"><code>AbstractPayloadProcessor.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.template;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+public abstract class AbstractPayloadProcessor {
+
+    public final List&lt;Map&lt;String, Object&gt;&gt; processPayload(List&lt;Map&lt;String, Object&gt;&gt; data) {
+        List&lt;Map&lt;String, Object&gt;&gt; lowered = new ArrayList&lt;&gt;();
+        for (Map&lt;String, Object&gt; row : data) {
+            Map&lt;String, Object&gt; out = new LinkedHashMap&lt;&gt;();
+            for (Map.Entry&lt;String, Object&gt; entry : row.entrySet()) {
+                out.put(entry.getKey().toLowerCase(), entry.getValue());
+            }
+            lowered.add(out);
+        }
+        return transform(lowered);
+    }
+
+    protected List&lt;Map&lt;String, Object&gt;&gt; transform(List&lt;Map&lt;String, Object&gt;&gt; data) {
+        return data;
+    }
+
+    public abstract String resourceType();
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.template;</code> — declares that this class belongs to the <code>com.realusecase.patterns.template</code> package; establishes the namespace so the concrete subclasses (in the <code>.concret</code> sub-package) can import it with a fully qualified name.</li>
+<li><em>(blank line)</em> — blank line separating the package declaration from the imports; a Java convention for readability.</li>
+<li><code>import java.util.ArrayList;</code> — brings <code>ArrayList</code> into scope; used to create the mutable result list inside <code>processPayload</code>.</li>
+<li><code>import java.util.LinkedHashMap;</code> — brings <code>LinkedHashMap</code> into scope; used to create per-row output maps that preserve insertion order, which matters when printing results deterministically.</li>
+<li><code>import java.util.List;</code> — brings the <code>List</code> interface into scope; used as the return type and parameter type of both <code>processPayload</code> and <code>transform</code> to program to an interface rather than an implementation.</li>
+<li><code>import java.util.Map;</code> — brings the <code>Map</code> interface into scope; every row in the payload is represented as a <code>Map&lt;String, Object&gt;</code> so the processor is schema-agnostic.</li>
+<li><em>(blank line)</em> — separates imports from the class declaration.</li>
+<li><code>public abstract class AbstractPayloadProcessor {</code> — declares a public abstract class; <code>abstract</code> prevents direct instantiation and signals that this class is an incomplete blueprint. It is the "abstract class" role in the Template Method pattern.</li>
+<li><em>(blank line)</em> — blank line inside the class before the first method; convention for grouping.</li>
+<li><code>public final List&lt;Map&lt;String, Object&gt;&gt; processPayload(List&lt;Map&lt;String, Object&gt;&gt; data) {</code> — declares the <strong>template method</strong>. <code>public</code> makes it callable from outside the package (the <code>main</code> class calls it). <code>final</code> is the critical modifier: it prevents any subclass from overriding the template, guaranteeing that the normalisation step always runs before <code>transform()</code> is called. The method accepts and returns a <code>List&lt;Map&lt;String, Object&gt;&gt;</code> — a list of rows, each row being a column-name-to-value map — which is the canonical shape for schemaless tabular data.</li>
+<li><code>List&lt;Map&lt;String, Object&gt;&gt; lowered = new ArrayList&lt;&gt;();</code> — creates an empty mutable list that will accumulate the key-normalised rows. A new list is created rather than mutating <code>data</code> in-place to avoid side-effects on the caller's data structure (defensive copying).</li>
+<li><code>for (Map&lt;String, Object&gt; row : data) {</code> — opens a for-each loop over every row in the input payload; each <code>row</code> is one record (one <code>Map</code>).</li>
+<li><code>Map&lt;String, Object&gt; out = new LinkedHashMap&lt;&gt;();</code> — creates a fresh output map for the current row. <code>LinkedHashMap</code> is chosen over <code>HashMap</code> to preserve the insertion order of the fields, keeping the column sequence stable in the output string (important for readability and for downstream systems that rely on column order).</li>
+<li><code>for (Map.Entry&lt;String, Object&gt; entry : row.entrySet()) {</code> — opens an inner for-each loop over every key-value pair in the current row; <code>entrySet()</code> returns the set of entries without copying values.</li>
+<li><code>out.put(entry.getKey().toLowerCase(), entry.getValue());</code> — the core normalisation step: the original key (e.g. <code>"Name"</code> or <code>"EMAIL"</code>) is converted to lower case and re-inserted into <code>out</code> with the original value unchanged. This ensures that downstream queries like <code>SELECT name, email</code> always match regardless of how the upstream source cased its column headers.</li>
+<li><code>}</code> — closes the inner for-each loop over the row's entries.</li>
+<li><code>lowered.add(out);</code> — appends the fully normalised row to the result list.</li>
+<li><code>}</code> — closes the outer for-each loop over the rows.</li>
+<li><code>return transform(lowered);</code> — the final step of the template: delegates to <code>transform()</code>, passing the normalised data. This is the hook call; by doing it at the end, the template guarantees normalisation always precedes any subclass-specific transformation. The result of <code>transform()</code> is returned directly to the caller.</li>
+<li><code>}</code> — closes the <code>processPayload</code> method body.</li>
+<li><em>(blank line)</em> — blank line between methods.</li>
+<li><code>protected List&lt;Map&lt;String, Object&gt;&gt; transform(List&lt;Map&lt;String, Object&gt;&gt; data) {</code> — declares the <strong>hook method</strong>. <code>protected</code> makes it accessible to subclasses but not to arbitrary external callers, enforcing encapsulation of the step. It is non-abstract so subclasses are not forced to override it; the default is a pass-through, meaning processors that need no additional transformation work correctly without extra code.</li>
+<li><code>return data;</code> — the default (no-op) implementation of the hook simply returns the normalised data unchanged. Any subclass that does need custom transformation overrides this method and returns a modified list.</li>
+<li><code>}</code> — closes the <code>transform</code> method body.</li>
+<li><em>(blank line)</em> — blank line before the abstract method.</li>
+<li><code>public abstract String resourceType();</code> — declares an <strong>abstract primitive operation</strong> that every concrete subclass must implement. <code>public</code> makes it callable by the <code>main</code> class for display purposes. <code>abstract</code> provides no default body, so the compiler enforces the contract: a class extending <code>AbstractPayloadProcessor</code> that does not implement <code>resourceType()</code> will not compile. This method serves as the identity of the processor — it answers "what kind of resource does this processor handle?"</li>
+<li><code>}</code> — closes the <code>AbstractPayloadProcessor</code> class body.</li>
+</ul>
+<hr />
+<h3 id="bigquerypayloadprocessorjava"><code>BigQueryPayloadProcessor.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.template.concret;
+
+import com.realusecase.patterns.template.AbstractPayloadProcessor;
+
+public class BigQueryPayloadProcessor extends AbstractPayloadProcessor {
+
+    @Override
+    public String resourceType() {
+        return &quot;BIGQUERY&quot;;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.template.concret;</code> — declares this class's package as <code>com.realusecase.patterns.template.concret</code> (note the deliberate spelling without the <code>e</code>); placing concrete implementations in a sub-package of the abstract type is a common convention that signals "these are implementations, not the contract".</li>
+<li><em>(blank line)</em> — separates package declaration from imports.</li>
+<li><code>import com.realusecase.patterns.template.AbstractPayloadProcessor;</code> — brings the abstract base class into scope; required because <code>BigQueryPayloadProcessor</code> is in a different package and needs to reference it by simple name in the <code>extends</code> clause.</li>
+<li><em>(blank line)</em> — separates imports from the class declaration.</li>
+<li><code>public class BigQueryPayloadProcessor extends AbstractPayloadProcessor {</code> — declares the concrete class and establishes the inheritance relationship. <code>extends AbstractPayloadProcessor</code> means this class inherits <code>processPayload()</code> (the template) and <code>transform()</code> (the default hook) and is obligated to implement <code>resourceType()</code>. Because it does not override <code>transform()</code>, the inherited no-op hook is used, meaning BigQuery payloads pass through the normalisation step only.</li>
+<li><em>(blank line)</em> — blank line before the method, visual grouping.</li>
+<li><code>@Override</code> — instructs the compiler to verify that <code>resourceType()</code> actually overrides a method in the parent; if the signature did not match (e.g. due to a typo), the build would fail with a compile error rather than silently creating a new method. This annotation is a correctness guard.</li>
+<li><code>public String resourceType() {</code> — the concrete implementation of the abstract method declared in <code>AbstractPayloadProcessor</code>. <code>public</code> visibility matches the parent's declaration; narrowing access is not allowed in overrides. The method returns a <code>String</code> identifying this processor.</li>
+<li><code>return "BIGQUERY";</code> — returns the literal string <code>"BIGQUERY"</code>, which is the identity token for this processor. This value is printed by <code>main()</code> as the label before the processed payload.</li>
+<li><code>}</code> — closes the <code>resourceType()</code> method body.</li>
+<li><code>}</code> — closes the <code>BigQueryPayloadProcessor</code> class body.</li>
+</ul>
+<hr />
+<h3 id="contextpayloadprocessorjava"><code>ContextPayloadProcessor.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.template.concret;
+
+import com.realusecase.patterns.template.AbstractPayloadProcessor;
+
+public class ContextPayloadProcessor extends AbstractPayloadProcessor {
+
+    @Override
+    public String resourceType() {
+        return &quot;CONTEXT&quot;;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.template.concret;</code> — declares the package as the same concrete sub-package used by <code>BigQueryPayloadProcessor</code>; both concrete processors live together, separate from the abstract contract.</li>
+<li><em>(blank line)</em> — separates package declaration from imports.</li>
+<li><code>import com.realusecase.patterns.template.AbstractPayloadProcessor;</code> — brings the abstract base class into scope for the same reason as in <code>BigQueryPayloadProcessor</code>: the two classes are in different packages.</li>
+<li><em>(blank line)</em> — separates imports from the class declaration.</li>
+<li><code>public class ContextPayloadProcessor extends AbstractPayloadProcessor {</code> — declares the concrete class for the "context" resource type. Like <code>BigQueryPayloadProcessor</code>, it inherits the full template and default hook, and only provides the mandatory identity method.</li>
+<li><em>(blank line)</em> — blank line before the method.</li>
+<li><code>@Override</code> — compiler-enforced override annotation; same rationale as in <code>BigQueryPayloadProcessor</code>.</li>
+<li><code>public String resourceType() {</code> — concrete implementation of the abstract method, with the same visibility contract.</li>
+<li><code>return "CONTEXT";</code> — returns the literal string <code>"CONTEXT"</code>, identifying this processor to the caller in <code>main()</code>.</li>
+<li><code>}</code> — closes the <code>resourceType()</code> method body.</li>
+<li><code>}</code> — closes the <code>ContextPayloadProcessor</code> class body.</li>
+</ul>
+<hr />
+<h3 id="templatemethoddesignpatternjava"><code>TemplateMethodDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import com.realusecase.patterns.template.AbstractPayloadProcessor;
+import com.realusecase.patterns.template.concret.BigQueryPayloadProcessor;
+import com.realusecase.patterns.template.concret.ContextPayloadProcessor;
+
+public class TemplateMethodDesignPattern {
+
+    public static void main(String[] args) {
+        List&lt;Map&lt;String, Object&gt;&gt; data = new ArrayList&lt;&gt;();
+        Map&lt;String, Object&gt; row = new LinkedHashMap&lt;&gt;();
+        row.put(&quot;Name&quot;, &quot;avinash&quot;);
+        row.put(&quot;EMAIL&quot;, &quot;a@b.com&quot;);
+        data.add(row);
+
+        AbstractPayloadProcessor context = new ContextPayloadProcessor();
+        AbstractPayloadProcessor bigquery = new BigQueryPayloadProcessor();
+        System.out.println(context.resourceType() + &quot; -&gt; &quot; + context.processPayload(data));
+        System.out.println(bigquery.resourceType() + &quot; -&gt; &quot; + bigquery.processPayload(data));
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — declares this class in the root <code>com.realusecase.patterns</code> package; the driver class lives at the package root, separate from the abstract and concrete sub-packages, mirroring how a Spring application's main class lives at the top-level package.</li>
+<li><em>(blank line)</em> — blank line after package declaration.</li>
+<li><code>import java.util.ArrayList;</code> — brings <code>ArrayList</code> into scope to create the mutable list that holds the test rows.</li>
+<li><code>import java.util.LinkedHashMap;</code> — brings <code>LinkedHashMap</code> into scope to create the test row with predictable key ordering (so the printed output is stable).</li>
+<li><code>import java.util.List;</code> — brings <code>List</code> into scope; used as the declared type of <code>data</code>, programming to the interface.</li>
+<li><code>import java.util.Map;</code> — brings <code>Map</code> into scope; used as the declared type of <code>row</code>.</li>
+<li><code>import com.realusecase.patterns.template.AbstractPayloadProcessor;</code> — brings the abstract class into scope; the variable declarations use the abstract type to demonstrate polymorphism — the caller does not need to know the concrete type.</li>
+<li><code>import com.realusecase.patterns.template.concret.BigQueryPayloadProcessor;</code> — brings the BigQuery concrete class into scope for instantiation on the right-hand side.</li>
+<li><code>import com.realusecase.patterns.template.concret.ContextPayloadProcessor;</code> — brings the Context concrete class into scope for instantiation.</li>
+<li><em>(blank line)</em> — blank line after imports.</li>
+<li><code>public class TemplateMethodDesignPattern {</code> — declares the public driver class; it holds <code>main()</code> and acts as the client in the pattern.</li>
+<li><em>(blank line)</em> — blank line before the method.</li>
+<li><code>public static void main(String[] args) {</code> — the JVM entry point. <code>static</code> means no instance of <code>TemplateMethodDesignPattern</code> is needed; <code>void</code> because the program communicates results via <code>System.out</code> rather than a return value; <code>String[] args</code> accepts command-line arguments (unused here).</li>
+<li><code>List&lt;Map&lt;String, Object&gt;&gt; data = new ArrayList&lt;&gt;();</code> — creates the test dataset: a list that will hold one or more rows. Using <code>List</code> as the declared type keeps the variable flexible; <code>ArrayList</code> is the concrete implementation chosen for O(1) amortised appends.</li>
+<li><code>Map&lt;String, Object&gt; row = new LinkedHashMap&lt;&gt;();</code> — creates a single test row as a map. <code>LinkedHashMap</code> preserves insertion order so <code>"Name"</code> will always appear before <code>"EMAIL"</code> in the output, making the test deterministic.</li>
+<li><code>row.put("Name", "avinash");</code> — inserts the first field into the row with a mixed-case key <code>"Name"</code> and value <code>"avinash"</code>. The mixed casing is deliberate — it exercises the normalisation logic.</li>
+<li><code>row.put("EMAIL", "a@b.com");</code> — inserts the second field with an all-uppercase key <code>"EMAIL"</code> and value <code>"a@b.com"</code>. All-uppercase is another common real-world casing variant, again deliberate.</li>
+<li><code>data.add(row);</code> — adds the constructed row to the dataset; after this line <code>data</code> is <code>[{Name=avinash, EMAIL=a@b.com}]</code>.</li>
+<li><em>(blank line)</em> — blank line separating data setup from processor construction.</li>
+<li><code>AbstractPayloadProcessor context = new ContextPayloadProcessor();</code> — instantiates the Context processor. The variable is declared as <code>AbstractPayloadProcessor</code> (the abstract type), not <code>ContextPayloadProcessor</code>. This is the essence of polymorphism: the caller depends on the abstraction, not the concrete class. Only the construction site mentions the concrete type.</li>
+<li><code>AbstractPayloadProcessor bigquery = new BigQueryPayloadProcessor();</code> — same pattern for the BigQuery processor. Both variables are of the abstract type; identical code will work for any future processor added to the hierarchy.</li>
+<li><code>System.out.println(context.resourceType() + " -&gt; " + context.processPayload(data));</code> — calls <code>resourceType()</code> on the context processor (returns <code>"CONTEXT"</code>), then calls <code>processPayload(data)</code> on it (runs the template: normalises keys then calls the default pass-through <code>transform()</code>), then concatenates the two results with <code>" -&gt; "</code> and prints the full string followed by a newline. This demonstrates that the single <code>processPayload</code> entry point drives the entire algorithm.</li>
+<li><code>System.out.println(bigquery.resourceType() + " -&gt; " + bigquery.processPayload(data));</code> — identical call on the BigQuery processor (returns <code>"BIGQUERY"</code> and applies the same template). The same template runs; only the identity string changes.</li>
+<li><code>}</code> — closes the <code>main</code> method body.</li>
+<li><code>}</code> — closes the <code>TemplateMethodDesignPattern</code> class body.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why the Template Method pattern was chosen</strong></p>
+<p>In a multi-resource data platform, normalising field names to lower case is a platform-wide invariant: every resource type must do it or downstream SQL will break. What differs per resource type is optional post-normalisation logic (type coercions, field pruning, etc.). Template Method is the minimal pattern that encodes this exactly: the invariant lives once (in <code>processPayload()</code>), and the variant is a clearly labelled extension point (<code>transform()</code>). The alternative — duplicating the normalisation loop in every processor — would scatter the invariant and risk divergence.</p>
+<p><strong>Why <code>processPayload()</code> is <code>final</code></strong></p>
+<p><code>final</code> prevents a subclass author from accidentally or intentionally bypassing the normalisation step by overriding the template. Without <code>final</code>, a subclass could override <code>processPayload()</code> and skip the key-lowercasing, silently breaking downstream systems. <code>final</code> turns the contract into a compiler-enforced guarantee.</p>
+<p><strong>Why <code>transform()</code> is a hook (non-abstract, has a default)</strong></p>
+<p>Not every resource type needs post-normalisation work. Making <code>transform()</code> abstract would force every concrete class to implement it, even with a trivial <code>return data;</code> body — busy boilerplate. The default no-op hook keeps subclasses lean: they only override when they have something meaningful to add.</p>
+<p><strong>Why <code>resourceType()</code> is abstract</strong></p>
+<p>Every processor must have an identity (it is used in logging and routing in real systems). There is no sensible default — there is no generic "resource type". Making it abstract forces each concrete class to declare its identity explicitly, turning a runtime omission into a compile-time error.</p>
+<p><strong>Why variables in <code>main()</code> are typed as <code>AbstractPayloadProcessor</code></strong></p>
+<p>This demonstrates that the client code never needs to know the concrete class. In a Spring application the processors would be injected by type (<code>AbstractPayloadProcessor</code>) and a dispatcher would call <code>processPayload()</code> without caring whether it is talking to BigQuery or Context. Declaring variables by the abstract type here mirrors that real-world dependency-inversion style.</p>
+<p><strong>Why <code>LinkedHashMap</code> is used for both the input row and the output row</strong></p>
+<p><code>LinkedHashMap</code> preserves insertion order, which makes the output of <code>toString()</code> deterministic. Using <code>HashMap</code> would produce non-deterministic key ordering in print output, making the example harder to reason about and the expected output unstable.</p>
+<p><strong>Trade-offs</strong></p>
+<ul>
+<li>The pattern adds one level of indirection (callers must always go through <code>processPayload()</code>), which is a negligible cost.</li>
+<li>The <code>final</code> modifier on <code>processPayload()</code> is restrictive by design: a subclass that legitimately needs to change the outer template structure cannot. In those cases a different pattern (Strategy, Decorator) should be considered.</li>
+<li>Because neither <code>BigQueryPayloadProcessor</code> nor <code>ContextPayloadProcessor</code> currently overrides <code>transform()</code>, the two classes produce identical results for the same input. The pattern's value becomes apparent when a third processor (say, a Kafka processor that prunes certain fields) overrides <code>transform()</code> — without changing a single line of existing code.</li>
+</ul>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when <code>main()</code> runs)</h2>
+<ol>
+<li><code>main()</code> begins.</li>
+<li>An <code>ArrayList</code> named <code>data</code> is created (empty).</li>
+<li>A <code>LinkedHashMap</code> named <code>row</code> is created with entries <code>{Name=avinash, EMAIL=a@b.com}</code> (insertion order preserved).</li>
+<li><code>row</code> is added to <code>data</code>; <code>data</code> is now <code>[{Name=avinash, EMAIL=a@b.com}]</code>.</li>
+<li><code>ContextPayloadProcessor</code> is instantiated and assigned to <code>context</code>.</li>
+<li><code>BigQueryPayloadProcessor</code> is instantiated and assigned to <code>bigquery</code>.</li>
+<li>First <code>println</code>: <code>context.resourceType()</code> is called — dispatches to <code>ContextPayloadProcessor.resourceType()</code>, returns <code>"CONTEXT"</code>.</li>
+<li><code>context.processPayload(data)</code> is called — dispatches to <code>AbstractPayloadProcessor.processPayload()</code> (it is <code>final</code>, so no override is possible).</li>
+<li><code>lowered</code> is created as an empty <code>ArrayList</code>.</li>
+<li>The outer loop visits the single row <code>{Name=avinash, EMAIL=a@b.com}</code>.</li>
+<li><code>out</code> is created as an empty <code>LinkedHashMap</code>.</li>
+<li>Inner loop, entry 1: key <code>"Name"</code> → <code>"name"</code>, value <code>"avinash"</code> → <code>out</code> becomes <code>{name=avinash}</code>.</li>
+<li>Inner loop, entry 2: key <code>"EMAIL"</code> → <code>"email"</code>, value <code>"a@b.com"</code> → <code>out</code> becomes <code>{name=avinash, email=a@b.com}</code>.</li>
+<li><code>out</code> is added to <code>lowered</code>; <code>lowered</code> is <code>[{name=avinash, email=a@b.com}]</code>.</li>
+<li><code>transform(lowered)</code> is called. <code>ContextPayloadProcessor</code> does not override <code>transform()</code>, so <code>AbstractPayloadProcessor.transform()</code> runs, returning <code>lowered</code> unchanged.</li>
+<li><code>processPayload</code> returns <code>[{name=avinash, email=a@b.com}]</code>.</li>
+<li>The string <code>"CONTEXT -&gt; [{name=avinash, email=a@b.com}]"</code> is printed.</li>
+<li>Second <code>println</code>: <code>bigquery.resourceType()</code> returns <code>"BIGQUERY"</code>.</li>
+<li><code>bigquery.processPayload(data)</code> runs the identical template. <code>BigQueryPayloadProcessor</code> also does not override <code>transform()</code>, so the result is the same: <code>[{name=avinash, email=a@b.com}]</code>.</li>
+<li>The string <code>"BIGQUERY -&gt; [{name=avinash, email=a@b.com}]"</code> is printed.</li>
+<li><code>main()</code> returns; the JVM exits.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>CONTEXT -&gt; [{name=avinash, email=a@b.com}]
+BIGQUERY -&gt; [{name=avinash, email=a@b.com}]
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># From the project root (offline, using the vendor repository)
+mvn -o clean package -pl RealUseCase_Behavioral/RealUseCase_Template_Method_Design_Pattern
+
+# Run the main class directly
+java -cp RealUseCase_Behavioral/RealUseCase_Template_Method_Design_Pattern/target/classes \
+     com.realusecase.patterns.TemplateMethodDesignPattern
+</code></pre>
+<p>Or, if you are already inside the module directory:</p>
+<pre><code class="language-bash">mvn -o clean package
+java -cp target/classes com.realusecase.patterns.TemplateMethodDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<table>
+<thead>
+<tr>
+<th>Domain</th>
+<th>Template</th>
+<th>Hook / Variant</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Report generation</strong></td>
+<td>Fetch data, format header, format body, format footer</td>
+<td>Body formatting differs per report type (PDF vs CSV vs HTML)</td>
+</tr>
+<tr>
+<td><strong>ETL pipelines</strong></td>
+<td>Extract → validate schema → load</td>
+<td>Transform step differs per source system</td>
+</tr>
+<tr>
+<td><strong>Authentication flows</strong></td>
+<td>Parse token → verify signature → check expiry</td>
+<td>Token format parsing differs per provider (JWT vs opaque)</td>
+</tr>
+<tr>
+<td><strong>Test frameworks</strong></td>
+<td>setUp → run test → tearDown</td>
+<td>The actual test logic is the variant</td>
+</tr>
+<tr>
+<td><strong>Database ORMs</strong></td>
+<td>Open connection → build query → execute → close connection</td>
+<td>Query building differs per operation (SELECT vs INSERT vs UPDATE)</td>
+</tr>
+<tr>
+<td><strong>HTTP request lifecycle</strong></td>
+<td>Deserialise → authorise → execute handler → serialise</td>
+<td>Handler logic is the variant; auth and serde are fixed</td>
+</tr>
+<tr>
+<td><strong>Game AI</strong></td>
+<td>Sense environment → decide action → execute action</td>
+<td>Decision logic differs per NPC type</td>
+</tr>
+<tr>
+<td><strong>Batch job frameworks</strong></td>
+<td>Acquire lock → read chunk → write chunk → release lock</td>
+<td>Read and write strategies differ per job</td>
+</tr>
+</tbody>
+</table>
+</body>
+</html>

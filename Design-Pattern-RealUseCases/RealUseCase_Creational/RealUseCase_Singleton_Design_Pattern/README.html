@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Singleton Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="singleton-design-pattern-creational">Singleton Design Pattern (Creational)</h1>
+<p>Guarantee that a class has exactly one instance and provide a global, thread-safe access point to it.</p>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>The Singleton pattern solves the problem of uncontrolled instantiation: certain objects — loggers, configuration holders, connection pools, JSON mappers — are expensive to build, stateful, or must be shared consistently across the whole application. Creating a new instance every time a caller needs one wastes resources, risks inconsistent state, and can break correctness. Singleton ensures the class itself controls creation so that at most one object is ever constructed, and every caller gets the same reference.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p><code>ObjectMapper</code> from the Jackson library is one of the most common Singleton candidates in Java microservices. Constructing an <code>ObjectMapper</code> is expensive: it scans the classpath for modules, registers serializers/deserializers, and builds internal caches. If every REST handler or service method creates its own instance the application wastes CPU and heap on every request. Production codebases therefore keep a single, application-scoped <code>ObjectMapper</code> and reuse it everywhere — exactly what this example models. <code>ObjectMapperSingleton</code> is a simplified stand-in that demonstrates the structural pattern before you wire the real Jackson class in. The pattern also appears in <code>datalake-java-common-lib : ObjectMapperSingleton</code> in production Mobius code.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>The class hides its constructor (<code>private</code>) so no external code can call <code>new</code>. It creates and owns a single instance internally. A <code>static</code> factory method (<code>getInstance()</code>) returns that instance. Every caller — regardless of which thread, package, or layer — gets back the identical object reference.</p>
+<p>This project uses the <strong>Initialization-on-demand holder</strong> idiom (also called the <em>Bill Pugh Singleton</em>):</p>
+<ul>
+<li>A <code>private static final</code> nested class (<code>InstanceHolder</code>) holds the single instance as its own <code>static final</code> field.</li>
+<li>Java's class-loader guarantees that a class is initialized exactly once, and only when it is first accessed.</li>
+<li>Because <code>InstanceHolder</code> is only referenced inside <code>getInstance()</code>, the instance is created lazily on the first call to that method — with zero explicit synchronization, yet fully thread-safe by the Java Memory Model.</li>
+</ul>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code>+------------------------------------------+
+|         ObjectMapperSingleton            |
+|  &lt;&lt;final&gt;&gt;                               |
++------------------------------------------+
+|  - ObjectMapperSingleton()               |  private constructor
+|                                          |
+|  - static final class InstanceHolder     |
+|    - INSTANCE : ObjectMapperSingleton    |
+|                                          |
+|  + getInstance() : ObjectMapperSingleton |  static factory method
+|  + serialize(value: Object) : String     |
++------------------------------------------+
+                    ^
+                    | uses
++------------------------------------------+
+|       SingletonDesignPattern             |
+|  + main(args: String[]) : void           |
++------------------------------------------+
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>ObjectMapperSingleton</code></strong> — The Singleton class. Declares a private constructor, owns a private static holder, and exposes a single static factory method. Models a shared JSON-mapper utility.</li>
+<li><strong><code>InstanceHolder</code></strong> — A private static nested class inside <code>ObjectMapperSingleton</code>. Its sole purpose is to hold the one <code>static final</code> instance field; Java's class-loading semantics make this both lazy and thread-safe.</li>
+<li><strong><code>SingletonDesignPattern</code></strong> — The client / driver class. Contains <code>main()</code>. Retrieves the Singleton twice and demonstrates that both variables point to the same object, then exercises the singleton's <code>serialize</code> method.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="objectmappersingletonjava"><code>ObjectMapperSingleton.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.singleton;
+
+public final class ObjectMapperSingleton {
+
+    private ObjectMapperSingleton() {
+    }
+
+    private static final class InstanceHolder {
+        private static final ObjectMapperSingleton INSTANCE = new ObjectMapperSingleton();
+    }
+
+    public static ObjectMapperSingleton getInstance() {
+        return InstanceHolder.INSTANCE;
+    }
+
+    public String serialize(Object value) {
+        return String.valueOf(value);
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li>
+<p><code>package com.realusecase.patterns.singleton;</code> — Declares that this class belongs to the <code>com.realusecase.patterns.singleton</code> package. Packages in Java organize related classes into a namespace, prevent name collisions, and control visibility via package-private access. Putting the singleton in its own sub-package makes it easy to locate and import independently.</p>
+</li>
+<li>
+<p><code>public final class ObjectMapperSingleton {</code> — Declares a <code>public</code> top-level class named <code>ObjectMapperSingleton</code>. <code>public</code> means any class in any package may reference it. <code>final</code> prevents subclassing: a subclass could expose a public constructor or introduce multiple instances, breaking the Singleton guarantee. Making the class <code>final</code> closes that loophole entirely. The <code>{</code> opens the class body.</p>
+</li>
+<li>
+<p><code>private ObjectMapperSingleton() {</code> — Declares the constructor as <code>private</code>. This is the cornerstone of the Singleton: by hiding the constructor, the class becomes the sole authority over when (and how many times) an instance is created. External code — including subclasses — cannot call <code>new ObjectMapperSingleton()</code>. The <code>{</code> opens the constructor body.</p>
+</li>
+<li>
+<p><code>}</code> — Closes the constructor body. The constructor does nothing; there is no initialization logic needed here because <code>ObjectMapperSingleton</code> carries no instance fields in this example. In a production variant wrapping Jackson's <code>ObjectMapper</code> this body would configure the mapper (register modules, set serialization features, etc.).</p>
+</li>
+<li>
+<p><code>private static final class InstanceHolder {</code> — Declares a <code>private</code> nested static class named <code>InstanceHolder</code>. <code>private</code> means it is invisible outside <code>ObjectMapperSingleton</code>. <code>static</code> means it does not carry a reference to an enclosing instance — this class exists independently of any <code>ObjectMapperSingleton</code> object. <code>final</code> prevents further subclassing of the holder. This class exists for one reason only: to exploit Java's class-loading guarantee. The JVM loads and initializes a class exactly once, only when the class is first actively used. Because <code>InstanceHolder</code> is only referenced inside <code>getInstance()</code>, the instance is not created until the first call to that method. The <code>{</code> opens the nested class body.</p>
+</li>
+<li>
+<p><code>private static final ObjectMapperSingleton INSTANCE = new ObjectMapperSingleton();</code> — Declares a <code>private static final</code> field named <code>INSTANCE</code> of type <code>ObjectMapperSingleton</code> and initializes it with <code>new ObjectMapperSingleton()</code>. <code>private</code> — the field is accessible only from inside <code>ObjectMapperSingleton</code> (enclosing class members can access private members of their own nested classes in Java). <code>static</code> — the field belongs to the class, not to any object; there is exactly one copy. <code>final</code> — the reference can never be reassigned after initialization, making the singleton reference immutable. The <code>= new ObjectMapperSingleton()</code> calls the private constructor, which is legal here because <code>InstanceHolder</code> is a nested class of <code>ObjectMapperSingleton</code> and nested classes share access to the outer class's private members. This is the one and only time an <code>ObjectMapperSingleton</code> object is ever constructed. The JVM's class-initialization lock ensures this line runs exactly once even under concurrent access by multiple threads, with no explicit <code>synchronized</code> block needed.</p>
+</li>
+<li>
+<p><code>}</code> — Closes the <code>InstanceHolder</code> nested class body.</p>
+</li>
+<li>
+<p><code>public static ObjectMapperSingleton getInstance() {</code> — Declares the public static factory method <code>getInstance()</code>. <code>public</code> — any caller can invoke it. <code>static</code> — it is called on the class itself, not on an instance, which is necessary since there may be no instance yet when it is called. The return type is <code>ObjectMapperSingleton</code>. This method is the single, global entry point for obtaining the singleton. The <code>{</code> opens the method body.</p>
+</li>
+<li>
+<p><code>return InstanceHolder.INSTANCE;</code> — Reads the <code>INSTANCE</code> field from <code>InstanceHolder</code>. This read triggers the class-loading of <code>InstanceHolder</code> if it has not happened yet, which in turn runs the static field initializer <code>new ObjectMapperSingleton()</code>. On every subsequent call the class is already loaded, so the JVM simply returns the same reference that was set during that first initialization. No locking, no null checks, no double-checked logic — the idiom is correct by construction.</p>
+</li>
+<li>
+<p><code>}</code> — Closes the <code>getInstance()</code> method body.</p>
+</li>
+<li>
+<p><code>public String serialize(Object value) {</code> — Declares an instance method <code>serialize</code> that accepts any <code>Object</code> argument named <code>value</code> and returns a <code>String</code>. <code>public</code> means any caller may invoke it. This method represents the "useful work" a shared utility object does — analogous to <code>ObjectMapper.writeValueAsString(object)</code> from Jackson. The <code>{</code> opens the method body.</p>
+</li>
+<li>
+<p><code>return String.valueOf(value);</code> — Calls <code>String.valueOf(value)</code>, a JDK method that converts any object to its string representation by calling <code>value.toString()</code> (or returns the literal <code>"null"</code> if <code>value</code> is <code>null</code>). The result is returned to the caller. In this simplified stand-in, this substitutes for full JSON serialization. It demonstrates that the singleton is not merely a shell — it performs real work through the shared instance.</p>
+</li>
+<li>
+<p><code>}</code> — Closes the <code>serialize</code> method body.</p>
+</li>
+<li>
+<p><code>}</code> — Closes the <code>ObjectMapperSingleton</code> class body.</p>
+</li>
+</ul>
+<hr />
+<h3 id="singletondesignpatternjava"><code>SingletonDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.singleton.ObjectMapperSingleton;
+
+public class SingletonDesignPattern {
+
+    public static void main(String[] args) {
+        ObjectMapperSingleton first = ObjectMapperSingleton.getInstance();
+        ObjectMapperSingleton second = ObjectMapperSingleton.getInstance();
+        System.out.println(&quot;same instance: &quot; + (first == second));
+        System.out.println(first.serialize(&quot;realusecase&quot;));
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li>
+<p><code>package com.realusecase.patterns;</code> — Declares that this class belongs to the <code>com.realusecase.patterns</code> package, one level above the <code>singleton</code> sub-package. This keeps the driver / demo class in the parent package while the Singleton implementation lives in its own dedicated sub-package, separating concerns.</p>
+</li>
+<li>
+<p><code>import com.realusecase.patterns.singleton.ObjectMapperSingleton;</code> — Brings the <code>ObjectMapperSingleton</code> class from its sub-package into scope so it can be referred to by its simple name throughout this file. Without this import, the fully qualified name <code>com.realusecase.patterns.singleton.ObjectMapperSingleton</code> would have to be written at every usage.</p>
+</li>
+<li>
+<p><code>public class SingletonDesignPattern {</code> — Declares a <code>public</code> top-level class named <code>SingletonDesignPattern</code>. <code>public</code> is required for the JVM to resolve the <code>main</code> entry point by name when the class is passed on the command line. This class serves purely as the client / driver — it does not participate in the Singleton structure itself. The <code>{</code> opens the class body.</p>
+</li>
+<li>
+<p><code>public static void main(String[] args) {</code> — Declares the standard Java application entry point. <code>public</code> — the JVM launcher must be able to call it. <code>static</code> — it is called without constructing a <code>SingletonDesignPattern</code> instance. <code>void</code> — no return value. <code>String[] args</code> — receives command-line arguments (none are used here). The <code>{</code> opens the method body.</p>
+</li>
+<li>
+<p><code>ObjectMapperSingleton first = ObjectMapperSingleton.getInstance();</code> — Declares a local variable <code>first</code> of type <code>ObjectMapperSingleton</code> and assigns the result of calling the static factory method <code>getInstance()</code>. This is the first call ever to <code>getInstance()</code>, so the JVM loads <code>InstanceHolder</code>, runs <code>new ObjectMapperSingleton()</code>, stores the object in <code>InstanceHolder.INSTANCE</code>, and returns it. <code>first</code> now holds a reference to the one and only <code>ObjectMapperSingleton</code> instance.</p>
+</li>
+<li>
+<p><code>ObjectMapperSingleton second = ObjectMapperSingleton.getInstance();</code> — Declares a second local variable <code>second</code> and again calls <code>getInstance()</code>. Because <code>InstanceHolder</code> is already loaded (class loading happens only once per JVM), no new object is constructed. The method simply returns the same <code>InstanceHolder.INSTANCE</code> reference. <code>second</code> holds the exact same reference as <code>first</code>.</p>
+</li>
+<li>
+<p><code>System.out.println("same instance: " + (first == second));</code> — Calls <code>System.out.println</code> to print a line to standard output. <code>System.out</code> is the standard output stream. <code>println</code> prints its argument followed by a newline character. The <code>==</code> operator compares object references (memory addresses), not logical equality — it is <code>true</code> if and only if both variables point to the same object in memory. Because <code>first</code> and <code>second</code> both received the identical <code>InstanceHolder.INSTANCE</code> reference, <code>first == second</code> evaluates to <code>true</code>. The string concatenation produces <code>"same instance: true"</code> and that string is passed to <code>println</code>. This line exists specifically to prove — empirically, at runtime — that both variables share the same instance.</p>
+</li>
+<li>
+<p><code>System.out.println(first.serialize("realusecase"));</code> — Calls <code>serialize("realusecase")</code> on the singleton instance referenced by <code>first</code> (calling it through <code>second</code> would produce the same result because they are the same object). The string literal <code>"realusecase"</code> is passed as the <code>value</code> argument. Inside <code>serialize</code>, <code>String.valueOf("realusecase")</code> returns the string <code>"realusecase"</code> unchanged (because the input is already a <code>String</code>). That return value is passed directly to <code>println</code>, which prints it followed by a newline. This line demonstrates that the singleton is functional — it performs useful work — and that using it through any retrieved reference produces the correct result.</p>
+</li>
+<li>
+<p><code>}</code> — Closes the <code>main</code> method body.</p>
+</li>
+<li>
+<p><code>}</code> — Closes the <code>SingletonDesignPattern</code> class body.</p>
+</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why Singleton at all?</strong><br />
+<code>ObjectMapper</code>-style utilities carry internal caches (type mappings, serializer registries) that make construction expensive. Building one per call would add unnecessary latency and heap pressure on every request. A Singleton makes that cost a one-time startup expense and ensures all callers share the same configuration.</p>
+<p><strong>Why <code>final</code> on the class?</strong><br />
+Subclasses can declare <code>public</code> constructors. A subclass of a Singleton breaks the single-instance guarantee because external code can call <code>new SubclassOfSingleton()</code>. Marking the class <code>final</code> eliminates that risk entirely.</p>
+<p><strong>Why the Initialization-on-demand holder idiom instead of eager initialization or double-checked locking?</strong><br />
+- <em>Eager initialization</em> (<code>private static final ObjectMapperSingleton INSTANCE = new ObjectMapperSingleton()</code> directly on the outer class) works but creates the instance at class-load time even if <code>getInstance()</code> is never called — it is not lazy.<br />
+- <em>Double-checked locking</em> with <code>volatile</code> is correct in Java 5+ but clutters the code with <code>synchronized</code> blocks and a <code>volatile</code> field, and is harder to read and reason about.<br />
+- The <em>holder idiom</em> achieves laziness (instance is not created until first use), thread safety (JVM class-loading guarantee), performance (no lock on the hot path after initialization), and clarity (no synchronization primitives in the application code). It is the idiomatic, preferred approach in modern Java.</p>
+<p><strong>Why a <code>private static final</code> nested class for the holder?</strong><br />
+The <code>private</code> modifier prevents any code outside <code>ObjectMapperSingleton</code> from ever referencing <code>InstanceHolder</code> directly, keeping the implementation detail fully encapsulated. <code>static</code> means the holder does not hold an implicit reference back to an enclosing instance, which would complicate its lifetime. <code>final</code> closes off subclassing of the holder itself.</p>
+<p><strong>Why <code>public static</code> for <code>getInstance()</code>?</strong><br />
+<code>static</code> is required because there is no instance to call the method on before the first retrieval. <code>public</code> is required because the entire purpose of the method is to be the global access point for all callers.</p>
+<p><strong>Trade-offs:</strong><br />
+- Reflection can break the Singleton guarantee by calling the private constructor through <code>setAccessible(true)</code>. Mitigation: throw an <code>IllegalStateException</code> in the constructor if <code>InstanceHolder.INSTANCE</code> is already non-null.<br />
+- Serialization can break it because deserialization constructs a new object via <code>ObjectInputStream</code>. Mitigation: implement <code>readResolve()</code> to return <code>getInstance()</code>.<br />
+- Singletons can make unit testing harder because they introduce global state. Mitigation: inject the singleton through an interface so mocks can replace it in tests.<br />
+- If the constructor throws, the holder class is left in a failed-initialization state and all subsequent calls to <code>getInstance()</code> will throw <code>ExceptionInInitializerError</code>. Design the constructor to be safe and complete.</p>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when <code>main()</code> runs)</h2>
+<ol>
+<li>The JVM loads <code>SingletonDesignPattern</code> and starts executing <code>main()</code>.</li>
+<li><code>ObjectMapperSingleton.getInstance()</code> is called for the first time (assigning to <code>first</code>).</li>
+<li>Inside <code>getInstance()</code>, the JVM must resolve <code>InstanceHolder.INSTANCE</code>. This is the first reference to the <code>InstanceHolder</code> class, so the JVM acquires the class-initialization lock and begins initializing <code>InstanceHolder</code>.</li>
+<li>The static field initializer for <code>INSTANCE</code> runs: <code>new ObjectMapperSingleton()</code> is called.</li>
+<li>The private no-arg constructor of <code>ObjectMapperSingleton</code> executes (empty body) and returns a new heap object. This is the one and only <code>ObjectMapperSingleton</code> object ever created.</li>
+<li>The object is stored in <code>InstanceHolder.INSTANCE</code>. Class initialization completes; the lock is released.</li>
+<li><code>getInstance()</code> returns <code>InstanceHolder.INSTANCE</code>. The local variable <code>first</code> is assigned this reference.</li>
+<li><code>ObjectMapperSingleton.getInstance()</code> is called a second time (assigning to <code>second</code>).</li>
+<li><code>InstanceHolder</code> is already initialized; the JVM directly reads <code>InstanceHolder.INSTANCE</code> without acquiring any lock or running any constructor.</li>
+<li><code>getInstance()</code> returns the same reference. The local variable <code>second</code> is assigned the same reference as <code>first</code>.</li>
+<li><code>first == second</code> is evaluated. Both variables hold the same object reference (same memory address), so the expression is <code>true</code>.</li>
+<li><code>"same instance: " + true</code> produces the string <code>"same instance: true"</code>.</li>
+<li><code>System.out.println("same instance: true")</code> writes <code>same instance: true</code> followed by a newline to standard output.</li>
+<li><code>first.serialize("realusecase")</code> is called. Dispatch goes to <code>ObjectMapperSingleton.serialize</code>.</li>
+<li>Inside <code>serialize</code>, <code>String.valueOf("realusecase")</code> is called. Because the argument is already a <code>String</code>, it is returned unchanged as <code>"realusecase"</code>.</li>
+<li><code>System.out.println("realusecase")</code> writes <code>realusecase</code> followed by a newline to standard output.</li>
+<li><code>main()</code> returns; the JVM exits.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>same instance: true
+realusecase
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># From the module root directory
+mvn -o clean package
+
+java -cp target/classes com.realusecase.patterns.SingletonDesignPattern
+</code></pre>
+<p>If the parent reactor (<code>RealUseCase_Patterns</code>) has already been built and artifacts are in your local Maven cache, the <code>-o</code> (offline) flag prevents unnecessary network calls. Omit <code>-o</code> on first build if dependencies are not yet cached.</p>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ul>
+<li><strong>Application configuration holder</strong> — Load <code>application.properties</code> or environment variables once at startup; expose a single <code>Config</code> instance to every service class so no component ever reads the file system twice.</li>
+<li><strong>Database connection pool</strong> — A <code>DataSource</code> or <code>HikariPool</code> must be initialized once with credentials and pool size, then shared across all repository classes to avoid opening redundant physical connections.</li>
+<li><strong>Logger factory</strong> — Logging frameworks (Logback, Log4j 2) use Singletons internally so all log events flow through a single pipeline with a consistent appender and level configuration.</li>
+<li><strong>Thread pool / <code>ExecutorService</code></strong> — Create one shared thread pool at startup; submitting tasks from multiple callers to the same pool avoids uncontrolled thread proliferation and resource exhaustion.</li>
+<li><strong>Cache manager</strong> — A Guava <code>Cache</code> or Caffeine <code>Cache</code> instance must be shared so that all callers benefit from the same warm cache rather than each maintaining their own cold copy.</li>
+<li><strong>Feature flag service</strong> — A single client to a feature-flag backend (LaunchDarkly, Unleash) fetches and caches flag state; multiple instances would open redundant connections and risk returning inconsistent flag values to different parts of the same request.</li>
+<li><strong>HTTP client</strong> — <code>OkHttpClient</code> or Apache <code>HttpClient</code> manage internal connection pools; the vendor documentation explicitly recommends creating one instance per application and reusing it everywhere.</li>
+<li><strong>Metrics registry</strong> — Prometheus <code>CollectorRegistry</code> must be a single shared instance so all subsystems register and export metrics through the same scrape endpoint.</li>
+</ul>
+</body>
+</html>

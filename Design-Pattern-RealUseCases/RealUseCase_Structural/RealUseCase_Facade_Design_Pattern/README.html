@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Facade Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="facade-design-pattern-structural">Facade Design Pattern (Structural)</h1>
+<p>A single entry-point that hides the complexity of coordinating multiple subsystems behind one clean method call.</p>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>A client that needs to drive several independent subsystems must know each subsystem's API, call them in the right order, and wire their outputs together — coupling the client tightly to every implementation detail. The Facade pattern places a single object in front of all those subsystems and exposes only the high-level operation the client actually cares about. The client calls one method on the Facade; the Facade privately orchestrates all the subsystems and returns the final result.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code-realusecase">How it mirrors production code (RealUseCase)</h2>
+<p>This project models a real microservice scenario: a caller wants to run two database queries, intersect their result sets (as though the intersection were computed via Redis <code>SINTERSTORE</code>), and resolve which schema version to use before executing. In a real platform:</p>
+<ul>
+<li><code>VersionResolver</code> would call a schema-registry service (Confluent Schema Registry, AWS Glue, or a custom HTTP endpoint) to resolve the active version for a given schema ID.</li>
+<li><code>QueryService</code> would submit queries to MongoDB (or any pluggable database) and return document IDs.</li>
+<li><code>RedisSetMerger</code> would push both result lists into Redis sets and call <code>SINTERSTORE</code> to compute the intersection server-side, benefiting from Redis's O(N) set intersection.</li>
+</ul>
+<p>The caller (<code>FacadeDesignPattern.main</code>) needs none of that complexity. It calls <code>QueryFacade.executeAndIntersect</code> with three strings and receives a <code>Set&lt;String&gt;</code> — everything else is encapsulated.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>The Facade pattern involves three kinds of participants:</p>
+<table>
+<thead>
+<tr>
+<th>Participant</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Client</strong></td>
+<td>Calls only the Facade; knows nothing about the subsystems.</td>
+</tr>
+<tr>
+<td><strong>Facade</strong></td>
+<td>Owns references to all subsystems; implements the coarse-grained operations that the client needs; sequences the subsystem calls and pipes data between them.</td>
+</tr>
+<tr>
+<td><strong>Subsystems</strong></td>
+<td>Independent classes that each do one focused job; they have no knowledge of the Facade or of each other.</td>
+</tr>
+</tbody>
+</table>
+<p>The key invariant is the <strong>dependency direction</strong>: the Facade depends on the subsystems, never the reverse. Subsystems remain independently testable and replaceable.</p>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code>  ┌──────────────────────────┐
+  │  FacadeDesignPattern     │   &lt;&lt;Client&gt;&gt;
+  │  ─────────────────────   │
+  │  + main(String[]) : void │
+  └──────────┬───────────────┘
+             │ uses
+             ▼
+  ┌──────────────────────────────────────────────┐
+  │  QueryFacade                                 │   &lt;&lt;Facade&gt;&gt;
+  │  ──────────────────────────────────────────  │
+  │  - queryService   : QueryService             │
+  │  - redisSetMerger : RedisSetMerger           │
+  │  - versionResolver: VersionResolver          │
+  │  ──────────────────────────────────────────  │
+  │  + executeAndIntersect(schemaId,             │
+  │      queryA, queryB) : Set&lt;String&gt;           │
+  └────┬──────────────┬──────────────────┬───────┘
+       │              │                  │
+       ▼              ▼                  ▼
+┌────────────┐ ┌──────────────────┐ ┌────────────────┐
+│QueryService│ │  RedisSetMerger  │ │VersionResolver │
+│ ────────── │ │  ──────────────  │ │ ─────────────  │
+│ + execute( │ │  + intersect(    │ │ + resolve(     │
+│  dbType,   │ │    List&lt;String&gt;, │ │   schemaId)    │
+│  query)    │ │    List&lt;String&gt;) │ │   : String     │
+│ :List&lt;Str&gt; │ │  : Set&lt;String&gt;   │ └────────────────┘
+└────────────┘ └──────────────────┘
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>FacadeDesignPattern</code></strong> — the client entry point; contains <code>main()</code>; it only ever sees the Facade, never the subsystems.</li>
+<li><strong><code>QueryFacade</code></strong> — the Facade; owns and wires all three subsystems; exposes a single method <code>executeAndIntersect</code>.</li>
+<li><strong><code>QueryService</code></strong> — subsystem responsible for executing a named query against a database and returning a list of result IDs.</li>
+<li><strong><code>RedisSetMerger</code></strong> — subsystem responsible for computing the set intersection of two result lists (modelling Redis <code>SINTERSTORE</code> semantics).</li>
+<li><strong><code>VersionResolver</code></strong> — subsystem responsible for resolving the active schema version for a given schema ID.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<hr />
+<h3 id="facadedesignpatternjava"><code>FacadeDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.facade.QueryFacade;
+
+public class FacadeDesignPattern {
+
+    public static void main(String[] args) {
+        QueryFacade facade = new QueryFacade();
+        System.out.println(facade.executeAndIntersect(&quot;schema-1&quot;, &quot;q1&quot;, &quot;q2&quot;));
+    }
+}
+</code></pre>
+<p><strong>Line by line:</strong></p>
+<ul>
+<li>
+<p><code>package com.realusecase.patterns;</code> — declares that this compilation unit belongs to the <code>com.realusecase.patterns</code> package; required so that the JVM can locate the class on the classpath using the conventional directory-to-package mapping.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — visual whitespace separating the package declaration from the import block; purely cosmetic.</p>
+</li>
+<li>
+<p><code>import com.realusecase.patterns.facade.QueryFacade;</code> — brings the <code>QueryFacade</code> class into scope so that it can be referenced by simple name <code>QueryFacade</code> rather than the fully-qualified name; without this import the compiler would reject the identifier <code>QueryFacade</code> on line 8.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace separating imports from the class declaration.</p>
+</li>
+<li>
+<p><code>public class FacadeDesignPattern {</code> — declares a top-level public class named <code>FacadeDesignPattern</code>; <code>public</code> makes it accessible to the JVM launcher and to any class in any package; the opening brace begins the class body.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace inside the class body for readability.</p>
+</li>
+<li>
+<p><code>public static void main(String[] args) {</code> — declares the standard JVM entry-point method; <code>public</code> so the launcher can call it from outside the class; <code>static</code> so it can be invoked without constructing an instance of <code>FacadeDesignPattern</code>; <code>void</code> because the JVM ignores any return value; <code>String[] args</code> receives command-line arguments (none are used here); the opening brace begins the method body.</p>
+</li>
+<li>
+<p><code>QueryFacade facade = new QueryFacade();</code> — instantiates the Facade object and assigns it to the local variable <code>facade</code>; this is the only object the client ever creates — it does not create <code>QueryService</code>, <code>RedisSetMerger</code>, or <code>VersionResolver</code> directly, which is the whole point of the Facade pattern; the client is shielded from knowing which subsystems exist.</p>
+</li>
+<li>
+<p><code>System.out.println(facade.executeAndIntersect("schema-1", "q1", "q2"));</code> — calls the single Facade method with three strings: <code>"schema-1"</code> (the schema identifier to version-resolve), <code>"q1"</code> and <code>"q2"</code> (the two query names to execute); the returned <code>Set&lt;String&gt;</code> is passed directly to <code>System.out.println</code>, which calls the set's <code>toString()</code> and prints it to standard output; this is the entire client interaction — one line, no knowledge of subsystems.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>main</code> method body.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>FacadeDesignPattern</code> class body.</p>
+</li>
+</ul>
+<hr />
+<h3 id="queryfacadejava"><code>QueryFacade.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.facade;
+
+import java.util.List;
+import java.util.Set;
+
+public class QueryFacade {
+
+    private final QueryService queryService = new QueryService();
+    private final RedisSetMerger redisSetMerger = new RedisSetMerger();
+    private final VersionResolver versionResolver = new VersionResolver();
+
+    public Set&lt;String&gt; executeAndIntersect(String schemaId, String queryA, String queryB) {
+        String version = versionResolver.resolve(schemaId);
+        System.out.println(&quot;resolved version: &quot; + version);
+        List&lt;String&gt; a = queryService.execute(&quot;mongo&quot;, queryA);
+        List&lt;String&gt; b = queryService.execute(&quot;mongo&quot;, queryB);
+        return redisSetMerger.intersect(a, b);
+    }
+}
+</code></pre>
+<p><strong>Line by line:</strong></p>
+<ul>
+<li>
+<p><code>package com.realusecase.patterns.facade;</code> — declares that <code>QueryFacade</code> lives in the <code>facade</code> sub-package; placing all subsystem and Facade classes in a dedicated <code>facade</code> sub-package groups the implementation detail away from the client package, reinforcing the encapsulation the pattern provides.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace between package declaration and imports.</p>
+</li>
+<li>
+<p><code>import java.util.List;</code> — brings <code>java.util.List</code> into scope; needed because <code>executeAndIntersect</code> stores intermediate query results in <code>List&lt;String&gt;</code> variables <code>a</code> and <code>b</code>.</p>
+</li>
+<li>
+<p><code>import java.util.Set;</code> — brings <code>java.util.Set</code> into scope; needed because the method's return type is <code>Set&lt;String&gt;</code>, which is the intersection result handed back to the client.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace between imports and class declaration.</p>
+</li>
+<li>
+<p><code>public class QueryFacade {</code> — declares the Facade class as <code>public</code> so the client class in the parent package can instantiate it; the opening brace begins the class body.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace before field declarations.</p>
+</li>
+<li>
+<p><code>private final QueryService queryService = new QueryService();</code> — declares and eagerly initialises the <code>QueryService</code> subsystem as a <code>private final</code> field; <code>private</code> prevents any class outside <code>QueryFacade</code> from reaching the subsystem directly (enforcing the Facade's monopoly on access); <code>final</code> guarantees the reference cannot be reassigned after construction (making the Facade's state predictable and thread-safe with respect to the field reference); the instance is created inline rather than via a constructor parameter to keep the example self-contained.</p>
+</li>
+<li>
+<p><code>private final RedisSetMerger redisSetMerger = new RedisSetMerger();</code> — same pattern as above for the <code>RedisSetMerger</code> subsystem; <code>private final</code> hides the merger from all callers and prevents accidental reassignment.</p>
+</li>
+<li>
+<p><code>private final VersionResolver versionResolver = new VersionResolver();</code> — same pattern for the <code>VersionResolver</code> subsystem; all three subsystem fields follow the identical visibility-and-immutability convention, documenting the design intent uniformly.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace between field declarations and method declarations.</p>
+</li>
+<li>
+<p><code>public Set&lt;String&gt; executeAndIntersect(String schemaId, String queryA, String queryB) {</code> — declares the single public method the client calls; <code>public</code> so the client can invoke it; the return type <code>Set&lt;String&gt;</code> gives the caller a deduplicated, intersection-ready collection without exposing which <code>Set</code> implementation is used internally; three <code>String</code> parameters represent the logical inputs (schema identity and two query names); the opening brace begins the method body.</p>
+</li>
+<li>
+<p><code>String version = versionResolver.resolve(schemaId);</code> — delegates the version-resolution concern to <code>VersionResolver</code>; stores the result in <code>version</code>; calling this first mirrors a real system where the schema version must be known before queries are built or submitted — the version might change the query shape or target collection.</p>
+</li>
+<li>
+<p><code>System.out.println("resolved version: " + version);</code> — prints the resolved version to standard output; in a real system this would be a structured log line (e.g., via SLF4J); included here to make the Facade's internal orchestration visible during the demo so the reader can see that <code>VersionResolver</code> was actually called.</p>
+</li>
+<li>
+<p><code>List&lt;String&gt; a = queryService.execute("mongo", queryA);</code> — calls <code>QueryService.execute</code> with the database type <code>"mongo"</code> and the first query name <code>queryA</code>; the result (a list of matching document IDs) is stored in <code>a</code>; passing <code>"mongo"</code> as the <code>dbType</code> argument models the real-world case where the query runner is pluggable (Mongo, Postgres, Elasticsearch, etc.) — the Facade knows which database to target; the caller does not.</p>
+</li>
+<li>
+<p><code>List&lt;String&gt; b = queryService.execute("mongo", queryB);</code> — same call for the second query name <code>queryB</code>; the two calls are sequential because the Facade orchestrates them one after the other before intersecting; in a high-performance variant they could be made concurrently, but keeping them sequential preserves simplicity for the demonstration.</p>
+</li>
+<li>
+<p><code>return redisSetMerger.intersect(a, b);</code> — delegates the intersection computation to <code>RedisSetMerger</code>, passing both result lists; returns the resulting <code>Set&lt;String&gt;</code> directly to the caller; this is the final step of the Facade's orchestration sequence: version-resolve → query A → query B → intersect → return.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>executeAndIntersect</code> method body.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>QueryFacade</code> class body.</p>
+</li>
+</ul>
+<hr />
+<h3 id="queryservicejava"><code>QueryService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.facade;
+
+import java.util.Arrays;
+import java.util.List;
+
+public class QueryService {
+
+    public List&lt;String&gt; execute(String dbType, String query) {
+        return Arrays.asList(dbType + &quot;-id-1&quot;, dbType + &quot;-id-2&quot;);
+    }
+}
+</code></pre>
+<p><strong>Line by line:</strong></p>
+<ul>
+<li>
+<p><code>package com.realusecase.patterns.facade;</code> — places <code>QueryService</code> in the same <code>facade</code> sub-package as the Facade; it is a subsystem, not part of the public API, so it lives alongside the other subsystems rather than in the root package.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>import java.util.Arrays;</code> — brings <code>java.util.Arrays</code> into scope; used on the next line to call <code>Arrays.asList(...)</code>, which converts a varargs array into a fixed-size <code>List</code>.</p>
+</li>
+<li>
+<p><code>import java.util.List;</code> — brings <code>java.util.List</code> into scope; needed for the method's return type declaration.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public class QueryService {</code> — declares the class <code>public</code> so <code>QueryFacade</code> (a different class in the same package) can instantiate it; the opening brace begins the class body.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace before method declaration.</p>
+</li>
+<li>
+<p><code>public List&lt;String&gt; execute(String dbType, String query) {</code> — declares the single method this subsystem exposes; <code>public</code> so the Facade can call it; <code>String dbType</code> allows the caller to specify which database backend to target (e.g., <code>"mongo"</code>, <code>"postgres"</code>); <code>String query</code> is the query identifier or query string; returns <code>List&lt;String&gt;</code> — a list of result IDs.</p>
+</li>
+<li>
+<p><code>return Arrays.asList(dbType + "-id-1", dbType + "-id-2");</code> — constructs a two-element list of simulated result IDs by concatenating the <code>dbType</code> prefix with hard-coded suffixes <code>-id-1</code> and <code>-id-2</code>; <code>Arrays.asList</code> is used rather than <code>new ArrayList&lt;&gt;()</code> because no mutation of the list is needed — the Facade only reads these IDs to pass them to <code>RedisSetMerger</code>; in a real implementation this line would be replaced by a JDBC/MongoDB driver call, an HTTP request to a query API, or a Flink job result retrieval.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>execute</code> method body.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>QueryService</code> class body.</p>
+</li>
+</ul>
+<hr />
+<h3 id="redissetmergerjava"><code>RedisSetMerger.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.facade;
+
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+public class RedisSetMerger {
+
+    public Set&lt;String&gt; intersect(List&lt;String&gt; first, List&lt;String&gt; second) {
+        Set&lt;String&gt; result = new LinkedHashSet&lt;&gt;(first);
+        result.retainAll(second);
+        return result;
+    }
+}
+</code></pre>
+<p><strong>Line by line:</strong></p>
+<ul>
+<li>
+<p><code>package com.realusecase.patterns.facade;</code> — places <code>RedisSetMerger</code> in the <code>facade</code> sub-package alongside the other subsystems.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>import java.util.LinkedHashSet;</code> — brings <code>java.util.LinkedHashSet</code> into scope; this specific <code>Set</code> implementation is chosen because it preserves insertion order (unlike <code>HashSet</code>), which means the intersection result is returned in the same order that IDs appeared in the <code>first</code> list — predictable ordering is important for deterministic output and for tests that compare lists.</p>
+</li>
+<li>
+<p><code>import java.util.List;</code> — brings <code>java.util.List</code> into scope; needed for the method parameters.</p>
+</li>
+<li>
+<p><code>import java.util.Set;</code> — brings <code>java.util.Set</code> into scope; needed for the method return type and the local variable type.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public class RedisSetMerger {</code> — declares the class; the name <code>RedisSetMerger</code> documents the real-world intent (model Redis's <code>SINTERSTORE</code> command); being <code>public</code> allows the Facade to instantiate it.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public Set&lt;String&gt; intersect(List&lt;String&gt; first, List&lt;String&gt; second) {</code> — declares the intersection method; takes two <code>List&lt;String&gt;</code> arguments (the two query result lists) and returns a <code>Set&lt;String&gt;</code> (the intersection); accepting <code>List</code> rather than <code>Set</code> as input makes the method easier to call because <code>QueryService.execute</code> returns a <code>List</code> — no pre-conversion required by the Facade.</p>
+</li>
+<li>
+<p><code>Set&lt;String&gt; result = new LinkedHashSet&lt;&gt;(first);</code> — creates a <code>LinkedHashSet</code> pre-populated with all elements of <code>first</code>; using the copy-constructor of <code>LinkedHashSet</code> is both concise and efficient (single pass); <code>LinkedHashSet</code> is used (rather than <code>HashSet</code>) to preserve the insertion order from <code>first</code>, giving deterministic output ordering; this line is the first half of the intersection algorithm — it establishes the candidate set.</p>
+</li>
+<li>
+<p><code>result.retainAll(second);</code> — mutates <code>result</code> in-place by removing every element that is NOT present in <code>second</code>; <code>Collection.retainAll</code> is the standard Java idiom for set intersection; after this call, <code>result</code> contains exactly those IDs that appeared in both <code>first</code> and <code>second</code>; modelling <code>SINTERSTORE</code>: Redis would have computed this on the server; here the same semantic is reproduced in memory.</p>
+</li>
+<li>
+<p><code>return result;</code> — returns the intersection set to the caller (the Facade), which in turn returns it to the client.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>intersect</code> method body.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>RedisSetMerger</code> class body.</p>
+</li>
+</ul>
+<hr />
+<h3 id="versionresolverjava"><code>VersionResolver.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.facade;
+
+public class VersionResolver {
+
+    public String resolve(String schemaId) {
+        return schemaId + &quot;-v1&quot;;
+    }
+}
+</code></pre>
+<p><strong>Line by line:</strong></p>
+<ul>
+<li>
+<p><code>package com.realusecase.patterns.facade;</code> — places <code>VersionResolver</code> in the <code>facade</code> sub-package with the other subsystems.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public class VersionResolver {</code> — declares the class; <code>public</code> allows the Facade to instantiate it; the opening brace begins the class body.</p>
+</li>
+<li>
+<p><em>(blank line)</em> — whitespace.</p>
+</li>
+<li>
+<p><code>public String resolve(String schemaId) {</code> — declares the only method this subsystem exposes; takes a <code>String schemaId</code> (the logical identifier for a data schema, e.g., an Avro schema name) and returns a <code>String</code> version tag; in a real system this would call a schema-registry HTTP endpoint.</p>
+</li>
+<li>
+<p><code>return schemaId + "-v1";</code> — appends the hard-coded suffix <code>"-v1"</code> to the input <code>schemaId</code> to simulate a version lookup; the result (<code>"schema-1-v1"</code> when called with <code>"schema-1"</code>) represents the active version string that the Facade logs and could (in a fuller implementation) pass into the query builder to select the correct collection or table schema.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>resolve</code> method body.</p>
+</li>
+<li>
+<p><code>}</code> — closes the <code>VersionResolver</code> class body.</p>
+</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why the Facade pattern was chosen</strong></p>
+<p>The operation "resolve a schema version, run two queries, intersect the results" requires three completely independent subsystems that have no natural reason to know about each other. Without the Facade, the client would need to import and instantiate all three, know the correct call sequence, convert the <code>List</code> output of <code>QueryService</code> into the <code>Set</code> input expected by <code>RedisSetMerger</code>, and understand that version resolution must precede query execution. Any change to the pipeline (adding a caching layer, switching databases, changing the intersection backend from Redis to Postgres) would ripple into every caller. The Facade encapsulates the entire pipeline so that callers need only change when the coarse-grained contract changes.</p>
+<p><strong>Why each class has its role</strong></p>
+<ul>
+<li><code>QueryFacade</code> owns the orchestration logic and nothing else — it has no business logic of its own; this keeps it thin and easy to test.</li>
+<li><code>QueryService</code> is isolated so that the database layer can be swapped (Mongo → Elasticsearch) without touching the merger or the resolver.</li>
+<li><code>RedisSetMerger</code> is isolated so that the intersection backend can be swapped (in-memory <code>LinkedHashSet</code> → actual Redis <code>SINTERSTORE</code>) without touching the query or the resolver.</li>
+<li><code>VersionResolver</code> is isolated so that the schema-registry implementation can be swapped (static map → HTTP call → Kafka schema registry) without touching the query or the merger.</li>
+</ul>
+<p><strong>Why fields are <code>private final</code> in QueryFacade</strong></p>
+<p><code>private</code> ensures the Facade remains the sole gatekeeper — no external class can call <code>QueryService.execute</code> by reaching through the Facade's field. <code>final</code> prevents accidental reassignment in a concurrent setting and makes the object's collaboration graph fixed at construction time, which simplifies reasoning and testing.</p>
+<p><strong>Why <code>LinkedHashSet</code> is used in RedisSetMerger</strong></p>
+<p><code>HashSet</code> would also produce a correct intersection but its iteration order is undefined. <code>LinkedHashSet</code> preserves insertion order from the <code>first</code> list, making the output deterministic across JVM runs — important for logging, testing, and debugging in a production system.</p>
+<p><strong>Trade-offs</strong></p>
+<table>
+<thead>
+<tr>
+<th>Benefit</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Client completely decoupled from subsystems</td>
+<td>Facade can become a "god class" if too many operations are added</td>
+</tr>
+<tr>
+<td>Subsystems are independently testable and swappable</td>
+<td>One more class to maintain; thin Facades add a small layer of indirection</td>
+</tr>
+<tr>
+<td>Orchestration sequence is documented in one place</td>
+<td>If the Facade hard-wires subsystem instantiation (as here), injection frameworks cannot easily swap implementations without subclassing</td>
+</tr>
+<tr>
+<td>Easy to add cross-cutting concerns (logging, metrics, circuit-breakers) in one place</td>
+<td>All callers share the same Facade so a behaviour change affects all of them</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when main() runs)</h2>
+<ol>
+<li>The JVM calls <code>FacadeDesignPattern.main(new String[]{})</code>.</li>
+<li><code>new QueryFacade()</code> is executed:</li>
+<li><code>new QueryService()</code> is constructed and stored in <code>queryService</code>.</li>
+<li><code>new RedisSetMerger()</code> is constructed and stored in <code>redisSetMerger</code>.</li>
+<li><code>new VersionResolver()</code> is constructed and stored in <code>versionResolver</code>.</li>
+<li><code>facade.executeAndIntersect("schema-1", "q1", "q2")</code> is called.</li>
+<li>Inside <code>executeAndIntersect</code>:<br />
+   a. <code>versionResolver.resolve("schema-1")</code> is called.<ul>
+<li>Returns <code>"schema-1" + "-v1"</code> = <code>"schema-1-v1"</code>.</li>
+<li><code>version</code> = <code>"schema-1-v1"</code>.<br />
+   b. <code>System.out.println("resolved version: " + "schema-1-v1")</code> prints <code>resolved version: schema-1-v1</code> to standard output.<br />
+   c. <code>queryService.execute("mongo", "q1")</code> is called.</li>
+<li>Returns <code>Arrays.asList("mongo" + "-id-1", "mongo" + "-id-2")</code> = <code>["mongo-id-1", "mongo-id-2"]</code>.</li>
+<li><code>a</code> = <code>["mongo-id-1", "mongo-id-2"]</code>.<br />
+   d. <code>queryService.execute("mongo", "q2")</code> is called.</li>
+<li>Returns <code>Arrays.asList("mongo-id-1", "mongo-id-2")</code>.</li>
+<li><code>b</code> = <code>["mongo-id-1", "mongo-id-2"]</code>.<br />
+   e. <code>redisSetMerger.intersect(["mongo-id-1","mongo-id-2"], ["mongo-id-1","mongo-id-2"])</code> is called.</li>
+<li><code>result = new LinkedHashSet&lt;&gt;(["mongo-id-1","mongo-id-2"])</code> → <code>{mongo-id-1, mongo-id-2}</code>.</li>
+<li><code>result.retainAll(["mongo-id-1","mongo-id-2"])</code> — all elements of <code>result</code> are also present in the second list, so nothing is removed; <code>result</code> remains <code>{mongo-id-1, mongo-id-2}</code>.</li>
+<li>Returns <code>{mongo-id-1, mongo-id-2}</code>.<br />
+   f. <code>executeAndIntersect</code> returns <code>{mongo-id-1, mongo-id-2}</code> to <code>main</code>.</li>
+</ul>
+</li>
+<li><code>System.out.println({mongo-id-1, mongo-id-2})</code> calls <code>LinkedHashSet.toString()</code>, which produces <code>[mongo-id-1, mongo-id-2]</code>, and prints it to standard output.</li>
+<li><code>main</code> returns; the JVM exits.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>resolved version: schema-1-v1
+[mongo-id-1, mongo-id-2]
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># From the project root directory
+mvn -o clean package -pl RealUseCase_Structural/RealUseCase_Facade_Design_Pattern
+
+# Run the compiled class
+java -cp RealUseCase_Structural/RealUseCase_Facade_Design_Pattern/target/classes \
+     com.realusecase.patterns.FacadeDesignPattern
+</code></pre>
+<p>Or if already inside the module directory:</p>
+<pre><code class="language-bash">mvn -o clean package
+java -cp target/classes com.realusecase.patterns.FacadeDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<table>
+<thead>
+<tr>
+<th>Domain</th>
+<th>Facade hides</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>E-commerce checkout</strong></td>
+<td>Payment gateway call, inventory reservation, shipping label creation, email notification — the controller calls <code>CheckoutFacade.placeOrder(cart)</code></td>
+</tr>
+<tr>
+<td><strong>Spring Security authentication</strong></td>
+<td>Token parsing, user-detail loading, authority checking, session management — one <code>AuthFacade.authenticate(request)</code></td>
+</tr>
+<tr>
+<td><strong>Video transcoding pipeline</strong></td>
+<td>Frame extraction, codec selection, thumbnail generation, CDN upload — one <code>TranscodeJob.process(videoFile)</code></td>
+</tr>
+<tr>
+<td><strong>Data platform ingestion</strong></td>
+<td>Schema validation, topic routing, Kafka produce, offset commit, dead-letter-queue fallback — one <code>IngestionFacade.ingest(record)</code></td>
+</tr>
+<tr>
+<td><strong>Machine learning inference service</strong></td>
+<td>Feature engineering, model version lookup, batch scoring, result serialisation, audit logging — one <code>InferenceFacade.predict(input)</code></td>
+</tr>
+<tr>
+<td><strong>Kafka consumer microservice</strong></td>
+<td>Deserialise, validate, enrich from Redis cache, persist to Postgres, emit downstream event — one <code>EventProcessor.handle(consumerRecord)</code></td>
+</tr>
+<tr>
+<td><strong>OAuth2 token exchange</strong></td>
+<td>JWKS fetch, token decode, signature verification, scope check, rate-limit check — one <code>TokenFacade.validate(bearerToken)</code></td>
+</tr>
+</tbody>
+</table>
+</body>
+</html>

@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Design-Pattern-RealUseCase</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="design-pattern-realusecase">Design-Pattern-RealUseCase</h1>
+<p>Design pattern examples <strong>modelled on the real production service code</strong>.</p>
+<p>Same folder layout as <code>Design-Pattern-GO4</code> (Creational / Structural / Behavioral → one Maven module per pattern), but where GO4 uses generic textbook examples (shapes, furniture, traffic lights), these use the <strong>same class/interface names and structure as the actual production implementation</strong> — simplified and dependency-free so each one compiles and runs on its own.</p>
+<p>Use this to line up three things side by side:<br />
+<code>GO4 generic example</code>  ↔  <code>RealUseCase example</code>  ↔  <code>real production code</code>.</p>
+<ul>
+<li>groupId <code>com.realusecase.patterns</code>, Spring Boot parent 2.7.7, Java 1.8 — builds exactly like GO4.</li>
+<li>Build: <code>JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64 mvn clean package</code></li>
+<li>Run any example: <code>java -cp &lt;module&gt;/target/classes com.realusecase.patterns.&lt;XxxDesignPattern&gt;</code></li>
+</ul>
+<h2 id="mapping-example-real-production-source-module-class">Mapping — example → real production source (module : class)</h2>
+<h3 id="creational">Creational</h3>
+<table>
+<thead>
+<tr>
+<th>Pattern</th>
+<th>Example class</th>
+<th>Mirrors (module : class)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Singleton</td>
+<td><code>singleton/ObjectMapperSingleton</code></td>
+<td>datalake-java-common-lib : <code>ObjectMapperSingleton</code> (holder idiom)</td>
+</tr>
+<tr>
+<td>Factory Method</td>
+<td><code>factory/CrudFactory</code> (DBType → ICrudService)</td>
+<td>datalake-get-data-quarkus : <code>CrudFactory</code></td>
+</tr>
+<tr>
+<td>Builder</td>
+<td><code>builder/DataRetrievalRequest</code> (nested builder)</td>
+<td>datalake-get-data-quarkus : <code>DataRetrivalRequest</code> (Lombok <code>@Builder</code>)</td>
+</tr>
+<tr>
+<td>Prototype</td>
+<td><code>prototype/CloningService</code> + <code>EntitySchema.cloneSchema()</code></td>
+<td>datalake-java-common-lib : <code>CloningService</code></td>
+</tr>
+<tr>
+<td>Abstract Factory</td>
+<td><code>abstractfactory/DataOperationServiceFactory</code> (matched delete+update family per DBType)</td>
+<td>datalake-data-operation : <code>DataOperationServiceFactory</code> + <code>DataOperationServices</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="structural">Structural</h3>
+<table>
+<thead>
+<tr>
+<th>Pattern</th>
+<th>Example class</th>
+<th>Mirrors (module : class)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Adapter</td>
+<td><code>adapter/DeclarativeDbSubstrateAdapter</code> + <code>adaptee/IDbSubstrateAdaptee</code>, <code>EngineStatement</code></td>
+<td>datalake-substrate-service : <code>DeclarativeDbSubstrateAdapter</code> (+ adaptee, EngineStatement)</td>
+</tr>
+<tr>
+<td>Bridge</td>
+<td><code>bridge/QueryExecutor</code> + <code>IDBSpecificQueryService</code></td>
+<td>datalake-java-common-lib : <code>DBSpecificQueryServiceFactory</code> + <code>IDBSpecificQueryService</code></td>
+</tr>
+<tr>
+<td>Composite</td>
+<td><code>composite/UIComboCondition</code> / <code>AbstractUICondition</code></td>
+<td>datalake-common-model-lib : <code>UIComboCondition</code></td>
+</tr>
+<tr>
+<td>Decorator</td>
+<td><code>decorator/MultiLevelCache</code> (wraps L0+L1)</td>
+<td>datalake-common-libs : <code>MultiLevelCache</code></td>
+</tr>
+<tr>
+<td>Facade</td>
+<td><code>facade/QueryFacade</code></td>
+<td>datalake-core-lib : <code>QueryFacade</code></td>
+</tr>
+<tr>
+<td>Flyweight</td>
+<td><code>flyweight/ObjectMapperFlyweightFactory</code> (shared pool)</td>
+<td>shared <code>ObjectMapper</code> / per-type singletons</td>
+</tr>
+<tr>
+<td>Proxy</td>
+<td><code>proxy/CachingConstructServiceProxy</code></td>
+<td>Spring AOP caching proxy (<code>@Cacheable</code>); hand-written here</td>
+</tr>
+</tbody>
+</table>
+<h3 id="behavioral">Behavioral</h3>
+<table>
+<thead>
+<tr>
+<th>Pattern</th>
+<th>Example class</th>
+<th>Mirrors (module : class)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Command</td>
+<td><code>command/DataOperationCommand</code> + <code>Delete/UpdateDataCommand</code> (reified, queueable requests)</td>
+<td>datalake-data-operation : <code>DataOperationCommand</code> + <code>Delete/UpdateDataCommand</code></td>
+</tr>
+<tr>
+<td>State</td>
+<td><code>state/DLQStatus.canTransitionTo</code> + <code>DLQRecord.transitionTo</code> guard</td>
+<td>datalake-dlq-handler : <code>DLQStatus</code> + <code>DLQManagementService</code> transition guard</td>
+</tr>
+<tr>
+<td>Chain of Responsibility</td>
+<td><code>chain/ISubstrateStage</code> → PlanStage/ExecuteStage/ProvisionStage (with <code>plan_only</code> short-circuit)</td>
+<td>datalake-substrate-service : <code>ISubstrateStage</code> chain (also <code>IDbResolver</code> chain)</td>
+</tr>
+<tr>
+<td>Interpreter</td>
+<td><code>interpreter/IExpression</code> + Condition/And/Or</td>
+<td>datalake-common-libs : filter grammar (Condition/Filter → SQL)</td>
+</tr>
+<tr>
+<td>Iterator</td>
+<td><code>iterator/JSNodeIterator implements Iterator</code></td>
+<td>datalake-core-lib : <code>JSNodeIterator</code></td>
+</tr>
+<tr>
+<td>Mediator</td>
+<td><code>mediator/OperationDispatcher</code> (registry by <code>artifactType#operation</code>)</td>
+<td>datalake-operation-consumer : <code>OperationDispatcher</code></td>
+</tr>
+<tr>
+<td>Memento</td>
+<td><code>memento/AuditSnapshot</code> + <code>Resource</code> + <code>ReplayService</code></td>
+<td>datalake-actionlog-replay : <code>AuditSnapshot</code> + <code>ReplayService</code></td>
+</tr>
+<tr>
+<td>Observer</td>
+<td><code>observable/DeletedInstancesEvent</code> + <code>IObserver</code>/<code>IObservable</code> + Cohorts/Context observers</td>
+<td>datalake-data-operation : <code>observable</code> / <code>observer</code> packages</td>
+</tr>
+<tr>
+<td>Strategy</td>
+<td><code>strategy/OperatorHandlers</code> (EnumMap<ComparisonOperator, BiFunction>)</td>
+<td>datalake-get-data-quarkus : <code>MongoCrudServiceImpl</code> (<code>OPERATOR_HANDLERS</code>)</td>
+</tr>
+<tr>
+<td>Template Method</td>
+<td><code>template/AbstractPayloadProcessor</code> (final <code>processPayload</code> + hook)</td>
+<td>datalake-consumer-service : <code>AbstractPayloadProcessor</code></td>
+</tr>
+<tr>
+<td>Visitor</td>
+<td><code>visitor/AbstractFilterVisitor</code> + SqlWhereVisitor / MongoFilterVisitor</td>
+<td>datalake-common-libs : <code>AbstractFilterVisitor</code> + Sql/Mongo builders</td>
+</tr>
+</tbody>
+</table>
+<h2 id="notes">Notes</h2>
+<ul>
+<li>All <strong>23 GoF patterns</strong> are covered. Abstract Factory, Command, and State mirror the implementations recently added to the production code (datalake-data-operation and datalake-dlq-handler).</li>
+<li>The real code wires collaborators through Spring (constructor injection, <code>List&lt;T&gt;</code>/<code>Map&lt;String,T&gt;</code> autowiring, <code>@Component</code>). These examples wire them <strong>manually in <code>main</code></strong> so each runs standalone — the pattern structure is identical; only the wiring mechanism differs.</li>
+</ul>
+</body>
+</html>

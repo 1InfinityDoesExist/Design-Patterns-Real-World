@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Composite Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="composite-design-pattern-structural">Composite Design Pattern (Structural)</h1>
+<p>Treat a tree of objects — individual nodes and whole branches — through one uniform interface, so callers never need to know what they are holding.</p>
+<h2 id="intent">Intent</h2>
+<p>The Composite pattern solves the problem of needing to work with tree structures where leaf nodes and branch nodes must be treated identically by the code that uses them. Without this pattern, every caller must contain an <code>instanceof</code> chain: "if this is a simple condition, do X; if this is a group, loop and recurse." That knowledge leaks into every corner of the codebase.</p>
+<p>The pattern composes objects into tree structures to represent part-whole hierarchies. It defines a common abstract type shared by both leaves (which hold data and have no children) and composites (which hold children of the same abstract type). Any operation declared on that common type propagates through the tree automatically via recursion — callers invoke the operation once on the root and the whole tree evaluates itself.</p>
+<p>The result is that adding a new kind of leaf or composite does not require any changes to the calling code; the tree can grow in depth and breadth without the consumer knowing or caring.</p>
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>The project models a query-builder scenario that appears in virtually every data-driven web application. A user builds a filter in the UI: "age greater than 18, AND (country is India OR country is United States)." The UI works in terms of typed condition objects. The backend must turn those objects into a SQL <code>WHERE</code> clause.</p>
+<p>Without Composite, the SQL-serialization code would have a conditional tree of its own: check if the object is a simple <code>UICondition</code>, then format it; check if it is a group, then loop, then check each child again. Any nesting beyond two levels makes that code branch exponentially.</p>
+<p>With Composite, every node — whether a single predicate or a nested AND/OR group — answers the same question: "what is your SQL?" The serialization code is a single <code>tree.toSql()</code> call. This mirrors how frameworks like Spring Data's <code>Specification</code>, Hibernate's <code>Predicate</code>, Elasticsearch's <code>QueryBuilder</code>, and Apache Calcite's expression trees all use the same structural idea.</p>
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>Three roles define the pattern:</p>
+<ol>
+<li><strong>Component</strong> — the abstract supertype that declares the uniform operation(s). Both leaves and composites extend or implement it.</li>
+<li><strong>Leaf</strong> — a concrete subtype with no children. It holds data directly and provides a concrete body for the Component's operations.</li>
+<li><strong>Composite</strong> — a concrete subtype that holds a collection of Components (which may themselves be Leaves or other Composites). Its implementation of the Component operation delegates to each child's implementation, typically by iterating and collecting results.</li>
+</ol>
+<p>The self-referential nature is the key: the Composite's child list is typed to <em>Component</em>, not to a specific concrete type. This is what allows arbitrary nesting — a Composite can contain other Composites to any depth.</p>
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code>                  ┌─────────────────────────────┐
+                  │   «abstract»                │
+                  │   AbstractUICondition        │  &lt;── Component
+                  ├─────────────────────────────┤
+                  │ + toSql(): String            │
+                  └──────────────┬──────────────┘
+                                 │  extends
+              ┌──────────────────┴──────────────────┐
+              │                                      │
+  ┌───────────▼──────────────┐       ┌──────────────▼─────────────────────────┐
+  │      UICondition         │       │         UIComboCondition                │
+  │  (Leaf)                  │       │  (Composite)                            │
+  ├──────────────────────────┤       ├─────────────────────────────────────────┤
+  │ - field    : String      │       │ - comboOp    : Op                       │
+  │ - operator : String      │       │ - conditions : List&lt;AbstractUICondition&gt;│
+  │ - value    : String      │       ├─────────────────────────────────────────┤
+  ├──────────────────────────┤       │ + toSql(): String                       │
+  │ + toSql(): String        │       │   (joins children via comboOp)          │
+  └──────────────────────────┘       └──────────────────┬──────────────────────┘
+                                                         │ holds 1..*
+                                                         ▼
+                                              AbstractUICondition (self-ref)
+
+  ┌─────────────────┐
+  │      Op         │  &lt;── used by UIComboCondition
+  ├─────────────────┤
+  │  AND            │
+  │  OR             │
+  └─────────────────┘
+</code></pre>
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>AbstractUICondition</code></strong> — Component. Abstract base class declaring <code>toSql()</code>. The single type reference all callers and child lists are typed to; enforces the uniform interface without which the tree cannot be traversed homogeneously.</li>
+<li><strong><code>UICondition</code></strong> — Leaf. Holds one atomic SQL predicate (field, operator, value). Has no children. Implements <code>toSql()</code> by formatting its three fields into a SQL comparison string.</li>
+<li><strong><code>UIComboCondition</code></strong> — Composite. Holds an <code>Op</code> and a list of <code>AbstractUICondition</code> children (leaves or other composites). Implements <code>toSql()</code> by mapping each child to its SQL, joining them with the operator, and wrapping the result in parentheses.</li>
+<li><strong><code>Op</code></strong> — Value type / enum. Represents the boolean combining operator (<code>AND</code> / <code>OR</code>). Not part of the Composite pattern itself; it is a domain value that <code>UIComboCondition</code> uses to produce correct SQL.</li>
+<li><strong><code>CompositeDesignPattern</code></strong> — Client / entry point. Assembles the tree using constructors and calls <code>toSql()</code> on the root. Declares the root as <code>AbstractUICondition</code> to demonstrate that the client does not need to know the concrete type it holds.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<p>The five source files are read in dependency order: the Component, the operator enum, the Leaf, the Composite, and finally the main class that assembles everything.</p>
+<hr />
+<h3 id="abstractuiconditionjava"><code>AbstractUICondition.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.composite;
+
+public abstract class AbstractUICondition {
+
+    public abstract String toSql();
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.composite;</code> — Declares the Java package for this file, placing it in the <code>composite</code> sub-package of the broader <code>patterns</code> module. All five Composite-pattern types live together in this package; the main demo class lives one level up at <code>com.realusecase.patterns</code>.</li>
+<li><em>(blank line)</em> — A blank line separating the package statement from the class declaration, as required by Java convention.</li>
+<li><code>public abstract class AbstractUICondition {</code> — <code>public</code> makes the type visible to any package, including the main demo class. <code>abstract</code> prevents direct instantiation — no caller can do <code>new AbstractUICondition()</code>. This forces every concrete subclass to provide an implementation of <code>toSql()</code>. The name "AbstractUICondition" signals its role: it is the abstract Component in the Composite pattern, representing any node in a UI-filter tree. The opening brace <code>{</code> begins the class body.</li>
+<li><em>(blank line)</em> — Visual separation between the class declaration and its single member declaration.</li>
+<li><code>public abstract String toSql();</code> — Declares the one operation every node in the tree must support. <code>public</code> ensures it is callable from outside the package (the main class needs to call it on the root). <code>abstract</code> means no body is provided here; concrete subclasses are obligated to override it. The return type <code>String</code> is exactly right for this domain: SQL is text, so a <code>String</code> output is the natural common currency. The method name <code>toSql()</code> is self-documenting and mirrors conventions in frameworks like Hibernate and Spring Data. The semicolon (no braces) ends the abstract method signature with no body.</li>
+<li><code>}</code> — The closing brace that ends the <code>AbstractUICondition</code> class body.</li>
+</ul>
+<hr />
+<h3 id="opjava"><code>Op.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.composite;
+
+public enum Op {
+    AND, OR;
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.composite;</code> — Declares the same package as the other composite types so that <code>UIComboCondition</code> can reference <code>Op</code> without an import statement, and so that the type is logically grouped with the rest of the pattern's pieces.</li>
+<li><em>(blank line)</em> — Blank line between the package declaration and the enum declaration, per Java convention.</li>
+<li><code>public enum Op {</code> — <code>public</code> makes the enum accessible from other packages (the main class uses it as <code>Op.AND</code> and <code>Op.OR</code>). <code>enum</code> rather than a <code>String</code> constant or integer constant is a deliberate type-safety choice: the compiler rejects any value other than <code>AND</code> or <code>OR</code> at compile time, eliminating runtime bugs from typos like <code>"and"</code> or <code>"&amp;&amp;"</code>. The opening brace begins the enum body.</li>
+<li><code>AND, OR;</code> — Declares the two enum constants. <code>AND</code> corresponds to the SQL <code>AND</code> operator (all conditions must be true); <code>OR</code> corresponds to SQL <code>OR</code> (any condition may be true). <code>Op.name()</code> — used later in <code>UIComboCondition.toSql()</code> — returns the name of the constant as a <code>String</code> (e.g., <code>"AND"</code>, <code>"OR"</code>), which is exactly what must be placed between SQL clauses. The trailing semicolon is required by Java's enum syntax when the constants are followed by a closing brace even with no additional members.</li>
+<li><code>}</code> — The closing brace that ends the <code>Op</code> enum body.</li>
+</ul>
+<hr />
+<h3 id="uiconditionjava"><code>UICondition.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.composite;
+
+public class UICondition extends AbstractUICondition {
+
+    private final String field;
+    private final String operator;
+    private final String value;
+
+    public UICondition(String field, String operator, String value) {
+        this.field = field;
+        this.operator = operator;
+        this.value = value;
+    }
+
+    @Override
+    public String toSql() {
+        return field + &quot; &quot; + operator + &quot; '&quot; + value + &quot;'&quot;;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.composite;</code> — Declares the file's package, placing <code>UICondition</code> alongside <code>AbstractUICondition</code> and the other composite types.</li>
+<li><em>(blank line)</em> — Blank line separating the package declaration from the class declaration.</li>
+<li><code>public class UICondition extends AbstractUICondition {</code> — <code>public</code> allows instantiation from the main demo class in a different package. <code>extends AbstractUICondition</code> makes <code>UICondition</code> a concrete subtype of the Component — it can now be stored in any variable or list typed as <code>AbstractUICondition</code>, and it is required by the compiler to implement <code>toSql()</code>. This is the Leaf role in the Composite pattern: it has data but no children. The opening brace begins the class body.</li>
+<li><em>(blank line)</em> — Blank line between the class declaration and the field declarations.</li>
+<li><code>private final String field;</code> — Stores the SQL column name (e.g., <code>"age"</code>, <code>"country"</code>). <code>private</code> encapsulates the field so it cannot be mutated from outside the class. <code>final</code> ensures the field is assigned exactly once — in the constructor — and never reassigned, making the object effectively immutable. Immutability is the right default for value objects like this condition node.</li>
+<li><code>private final String operator;</code> — Stores the SQL comparison operator (e.g., <code>"&gt;"</code>, <code>"="</code>, <code>"!="</code>). <code>private final</code> for the same encapsulation and immutability reasons as <code>field</code>. Using a raw <code>String</code> gives flexibility — any valid SQL operator token can be passed without creating a new enum constant — while the enum approach for <code>Op</code> is reserved for the closed set of logical combinators.</li>
+<li><code>private final String value;</code> — Stores the right-hand side of the comparison (e.g., <code>"18"</code>, <code>"IN"</code>, <code>"US"</code>). <code>private final</code> for the same reasons as the fields above. In a production system this might be typed more richly (e.g., <code>Object</code> with a type hint, or a parameterized binding), but <code>String</code> is sufficient for demonstrating the pattern's structure.</li>
+<li><em>(blank line)</em> — Blank line separating the field block from the constructor.</li>
+<li><code>public UICondition(String field, String operator, String value) {</code> — Opens the constructor. <code>public</code> lets the main class (in a different package) create instances. The three parameters mirror the three fields; all are typed <code>String</code>. The constructor is the only way to set the fields, which reinforces immutability. The opening brace begins the constructor body.</li>
+<li><code>this.field = field;</code> — Assigns the constructor parameter <code>field</code> to the instance field <code>this.field</code>. The <code>this.</code> qualifier is required because the parameter and the instance field share the same name; without it, the assignment would be a no-op (assigning the local variable to itself).</li>
+<li><code>this.operator = operator;</code> — Assigns the constructor parameter <code>operator</code> to the instance field <code>this.operator</code>. Same name-shadowing disambiguation pattern as the previous line.</li>
+<li><code>this.value = value;</code> — Assigns the constructor parameter <code>value</code> to the instance field <code>this.value</code>. Same pattern. After these three assignments, all <code>final</code> fields are initialized and the object is fully constructed and immutable.</li>
+<li><code>}</code> — The closing brace that ends the constructor body.</li>
+<li><em>(blank line)</em> — Blank line separating the constructor from the <code>toSql</code> method.</li>
+<li><code>@Override</code> — Annotation that instructs the Java compiler to verify that the method immediately below actually overrides a method inherited from a supertype. If the signature does not match <code>AbstractUICondition.toSql()</code> exactly (wrong name, wrong return type, wrong parameters), the compiler reports an error. This is a safety net against accidental overloading instead of overriding.</li>
+<li><code>public String toSql() {</code> — Opens the concrete implementation of the abstract operation inherited from <code>AbstractUICondition</code>. <code>public</code> matches the visibility of the abstract declaration (you cannot narrow visibility in an override). <code>String</code> is the return type. This is the only method the Composite pattern requires of a Leaf; all business logic lives in this one method. The opening brace begins the method body.</li>
+<li><code>return field + " " + operator + " '" + value + "'";</code> — Builds and returns a SQL predicate string by concatenating the three fields with appropriate separators. A space separates each token: <code>field</code>, then the comparison <code>operator</code>, then the <code>value</code> enclosed in single quotes. Single quotes are the SQL standard for string literals, so this produces output like <code>age &gt; '18'</code> or <code>country = 'IN'</code>. In production, value quoting and escaping would be handled by a parameterized query builder to prevent SQL injection; here, literal concatenation is acceptable for the pattern demonstration.</li>
+<li><code>}</code> — The closing brace that ends the <code>toSql()</code> method body.</li>
+<li><code>}</code> — The closing brace that ends the <code>UICondition</code> class body.</li>
+</ul>
+<hr />
+<h3 id="uicomboconditionjava"><code>UIComboCondition.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.composite;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.stream.Collectors;
+
+public class UIComboCondition extends AbstractUICondition {
+
+    private final Op comboOp;
+    private final List&lt;AbstractUICondition&gt; conditions;
+
+    public UIComboCondition(Op comboOp, AbstractUICondition... conditions) {
+        this.comboOp = comboOp;
+        this.conditions = new ArrayList&lt;&gt;(Arrays.asList(conditions));
+    }
+
+    @Override
+    public String toSql() {
+        return &quot;(&quot; + conditions.stream().map(AbstractUICondition::toSql)
+                .collect(Collectors.joining(&quot; &quot; + comboOp.name() + &quot; &quot;)) + &quot;)&quot;;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.composite;</code> — Declares the package, placing the Composite class alongside the Component and Leaf it depends on. Being in the same package means it can reference <code>Op</code> without an import.</li>
+<li><em>(blank line)</em> — Blank line between the package declaration and the import block.</li>
+<li><code>import java.util.ArrayList;</code> — Brings <code>ArrayList</code> into scope. It is used in the constructor to create a mutable copy of the varargs array, stored as the child list. <code>ArrayList</code> is preferred over <code>Arrays.asList</code>'s fixed-size list because it allows future extension (e.g., an <code>addCondition</code> method could be added later without changing this line).</li>
+<li><code>import java.util.Arrays;</code> — Brings <code>Arrays</code> into scope. The static method <code>Arrays.asList()</code> is used in the constructor to convert the varargs <code>AbstractUICondition[]</code> into a <code>List</code> before wrapping it in an <code>ArrayList</code>.</li>
+<li><code>import java.util.List;</code> — Brings the <code>List</code> interface into scope so the field declaration <code>List&lt;AbstractUICondition&gt;</code> compiles. Using the interface type for the field (rather than <code>ArrayList</code>) is a standard best practice: the field declaration is insulated from any future change of the concrete list implementation.</li>
+<li><code>import java.util.stream.Collectors;</code> — Brings <code>Collectors</code> into scope for use in <code>toSql()</code>. Specifically, <code>Collectors.joining(delimiter)</code> is a terminal stream operation that concatenates all string elements in the stream into a single <code>String</code>, placing <code>delimiter</code> between them.</li>
+<li><em>(blank line)</em> — Blank line separating the import block from the class declaration.</li>
+<li><code>public class UIComboCondition extends AbstractUICondition {</code> — <code>public</code> allows instantiation from the main class in the parent package. <code>extends AbstractUICondition</code> makes <code>UIComboCondition</code> a Component: it can be stored anywhere a <code>UICondition</code> can be stored, and crucially, it can be stored inside another <code>UIComboCondition</code>'s child list — this is the self-referential closure that enables arbitrary tree nesting. The opening brace begins the class body.</li>
+<li><em>(blank line)</em> — Blank line between the class declaration and the field declarations.</li>
+<li><code>private final Op comboOp;</code> — Stores the boolean combining operator for this node (<code>Op.AND</code> or <code>Op.OR</code>). <code>private</code> encapsulates it. <code>final</code> makes it immutable after construction. It is an <code>Op</code> enum value rather than a <code>String</code> because the set of valid values is closed and known at compile time — using an enum makes the constraint machine-checked.</li>
+<li><code>private final List&lt;AbstractUICondition&gt; conditions;</code> — The child collection. Typed to <code>List&lt;AbstractUICondition&gt;</code> — the Component type, not a concrete leaf or composite type — so it can hold any mix of <code>UICondition</code> instances and other <code>UIComboCondition</code> instances, interchangeably. This is the structural heart of the Composite pattern: the Composite's children are typed to the abstract Component, enabling recursive composition to any depth. <code>private final</code> ensures the reference itself cannot be reassigned after construction (though the list's contents can be modified, which is intentional for extensibility).</li>
+<li><em>(blank line)</em> — Blank line separating the fields from the constructor.</li>
+<li><code>public UIComboCondition(Op comboOp, AbstractUICondition... conditions) {</code> — Opens the constructor. <code>public</code> allows instantiation from other packages. The first parameter <code>comboOp</code> takes the boolean operator. The second uses Java's varargs syntax (<code>AbstractUICondition... conditions</code>): the caller can pass two, three, four, or any number of children inline as a comma-separated argument list; the compiler packs them into an <code>AbstractUICondition[]</code> array. This varargs design means the usage site reads naturally — <code>new UIComboCondition(Op.AND, cond1, cond2, cond3)</code> — without requiring callers to construct a list themselves. The opening brace begins the constructor body.</li>
+<li><code>this.comboOp = comboOp;</code> — Assigns the constructor parameter <code>comboOp</code> to the instance field <code>this.comboOp</code>. The <code>this.</code> qualifier disambiguates the parameter from the field as both share the same name.</li>
+<li><code>this.conditions = new ArrayList&lt;&gt;(Arrays.asList(conditions));</code> — Two steps in one expression. First, <code>Arrays.asList(conditions)</code> converts the varargs array (<code>AbstractUICondition[]</code>) into a <code>List&lt;AbstractUICondition&gt;</code> — but <code>Arrays.asList</code> returns a fixed-size list backed by the array, which does not support <code>add</code> or <code>remove</code>. Second, <code>new ArrayList&lt;&gt;(...)</code> wraps that fixed-size list in a proper, mutable <code>ArrayList</code>, using the copy constructor. The result is an independent, mutable list of children. The diamond <code>&lt;&gt;</code> lets the compiler infer the generic type parameter from context.</li>
+<li><code>}</code> — The closing brace that ends the constructor body.</li>
+<li><em>(blank line)</em> — Blank line separating the constructor from the <code>toSql</code> method.</li>
+<li><code>@Override</code> — Annotation confirming that the method below overrides <code>toSql()</code> from <code>AbstractUICondition</code>. The compiler verifies the signature; any mismatch is a compile error, not a silent bug.</li>
+<li><code>public String toSql() {</code> — Opens the Composite's implementation of the uniform operation. This is the Composite pattern's recursive step: when called, it will call <code>toSql()</code> on each of its children, each of which may in turn call <code>toSql()</code> on their own children, producing depth-first recursive traversal of the whole subtree rooted here.</li>
+<li><code>return "(" + conditions.stream().map(AbstractUICondition::toSql)</code> — Starts building the return value. <code>conditions.stream()</code> creates a sequential stream over the child list. <code>.map(AbstractUICondition::toSql)</code> applies the method reference <code>toSql</code> to each child element, transforming each <code>AbstractUICondition</code> to its <code>String</code> SQL fragment. Because the children are typed to <code>AbstractUICondition</code>, the JVM dispatches polymorphically: a <code>UICondition</code> child produces a simple predicate string; a <code>UIComboCondition</code> child recursively produces its own parenthesised group. This line is the Composite pattern's core mechanism. The leading <code>"("</code> string opens the SQL parenthesis for this group. The expression continues on the next line.</li>
+<li><code>.collect(Collectors.joining(" " + comboOp.name() + " ")) + ")";</code> — <code>comboOp.name()</code> returns the enum constant's name as a <code>String</code> — either <code>"AND"</code> or <code>"OR"</code> — exactly the SQL keyword needed between clauses. The full delimiter string is therefore <code>" AND "</code> or <code>" OR "</code> (with surrounding spaces). <code>Collectors.joining(delimiter)</code> concatenates all the stream's string elements into one string, placing the delimiter between adjacent elements. The trailing <code>+ ")"</code> closes the SQL parenthesis, wrapping the entire joined expression. This parenthesisation is essential for correct SQL operator-precedence semantics: an AND group containing an OR subgroup must be parenthesised to evaluate correctly.</li>
+<li><code>}</code> — The closing brace that ends the <code>toSql()</code> method body.</li>
+<li><code>}</code> — The closing brace that ends the <code>UIComboCondition</code> class body.</li>
+</ul>
+<hr />
+<h3 id="compositedesignpatternjava"><code>CompositeDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.composite.AbstractUICondition;
+import com.realusecase.patterns.composite.Op;
+import com.realusecase.patterns.composite.UICondition;
+import com.realusecase.patterns.composite.UIComboCondition;
+
+public class CompositeDesignPattern {
+
+    public static void main(String[] args) {
+        AbstractUICondition tree = new UIComboCondition(Op.AND,
+                new UICondition(&quot;age&quot;, &quot;&gt;&quot;, &quot;18&quot;),
+                new UIComboCondition(Op.OR,
+                        new UICondition(&quot;country&quot;, &quot;=&quot;, &quot;IN&quot;),
+                        new UICondition(&quot;country&quot;, &quot;=&quot;, &quot;US&quot;)));
+        System.out.println(tree.toSql());
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — Declares the main class's package. It lives one level above the composite sub-package, reflecting its role as the entry point for the demonstration rather than as part of the pattern's own type hierarchy.</li>
+<li><em>(blank line)</em> — Blank line between the package statement and the import block.</li>
+<li><code>import com.realusecase.patterns.composite.AbstractUICondition;</code> — Brings the abstract Component type into scope. This import is what allows the local variable <code>tree</code> to be declared as <code>AbstractUICondition</code> — the supertype — rather than as the concrete <code>UIComboCondition</code>. Declaring it as the supertype is a deliberate demonstration that the client code does not need to know the concrete type it holds; it only needs to know it can call <code>toSql()</code>.</li>
+<li><code>import com.realusecase.patterns.composite.Op;</code> — Brings the <code>Op</code> enum into scope so the main method can reference <code>Op.AND</code> and <code>Op.OR</code> as constructor arguments without the fully-qualified name.</li>
+<li><code>import com.realusecase.patterns.composite.UICondition;</code> — Brings the Leaf class into scope so the main method can call <code>new UICondition(...)</code> to create leaf nodes.</li>
+<li><code>import com.realusecase.patterns.composite.UIComboCondition;</code> — Brings the Composite class into scope so the main method can call <code>new UIComboCondition(...)</code> to create branch nodes. Although the variable <code>tree</code> is typed as <code>AbstractUICondition</code>, the constructor call on the right-hand side must still name the concrete class.</li>
+<li><em>(blank line)</em> — Blank line between the import block and the class declaration.</li>
+<li><code>public class CompositeDesignPattern {</code> — <code>public</code> makes the class visible to the JVM launcher. The class name matches the filename (Java requires this for public classes). This class has no role in the Composite pattern's type hierarchy; it exists solely to assemble and exercise the tree. The opening brace begins the class body.</li>
+<li><em>(blank line)</em> — Blank line between the class declaration and the <code>main</code> method declaration.</li>
+<li><code>public static void main(String[] args) {</code> — The standard Java entry point signature required by the JVM launcher. <code>public</code> lets the JVM call it from outside the class. <code>static</code> means no instance of <code>CompositeDesignPattern</code> needs to exist before the method runs. <code>void</code> declares no return value. <code>String[] args</code> receives any command-line arguments (unused here). The opening brace begins the method body.</li>
+<li><code>AbstractUICondition tree = new UIComboCondition(Op.AND,</code> — Declares and initialises the root of the condition tree. The variable type is <code>AbstractUICondition</code> — the Component supertype — not <code>UIComboCondition</code>. This is a key design statement: from this point forward, the code only interacts with the tree through the abstract interface; the fact that the root happens to be a <code>UIComboCondition</code> is irrelevant to anything below this line. The right-hand side constructs the root node: a Composite with <code>Op.AND</code> as its combining operator. The constructor expects varargs children; those follow on the next lines. The opening parenthesis is not yet closed — this is a multi-line constructor call.</li>
+<li><code>new UICondition("age", "&gt;", "18"),</code> — Creates the first child of the <code>AND</code> composite: a Leaf that will produce <code>age &gt; '18'</code> when <code>toSql()</code> is called on it. The three arguments are the column name, comparison operator, and value. This is passed as the first varargs element to the outer <code>UIComboCondition</code> constructor. The trailing comma separates it from the next varargs element.</li>
+<li><code>new UIComboCondition(Op.OR,</code> — Creates the second child of the <code>AND</code> composite: another Composite, this time an <code>OR</code> group. Passing a <code>UIComboCondition</code> where an <code>AbstractUICondition</code> is expected is legal because <code>UIComboCondition extends AbstractUICondition</code>. This is the nesting that demonstrates the pattern's power — a composite inside a composite, to arbitrary depth. This constructor call is itself not yet complete; its children follow on the next lines.</li>
+<li><code>new UICondition("country", "=", "IN"),</code> — Creates the first child of the <code>OR</code> composite: a Leaf that will produce <code>country = 'IN'</code>. Passed as the first varargs element to the inner <code>UIComboCondition(Op.OR, ...)</code> constructor. The trailing comma separates it from the next argument.</li>
+<li><code>new UICondition("country", "=", "US")));</code> — Creates the second child of the <code>OR</code> composite: a Leaf that will produce <code>country = 'US'</code>. The three closing parentheses are meaningful: the first closes the inner <code>UIComboCondition(Op.OR, ...)</code> constructor call; the second closes the outer <code>UIComboCondition(Op.AND, ...)</code> constructor call; the third closes the assignment expression's right-hand side. The semicolon ends the whole statement.</li>
+<li><code>System.out.println(tree.toSql());</code> — Calls <code>toSql()</code> on the root node, which recursively traverses the entire tree and returns a complete SQL fragment as a single <code>String</code>. <code>System.out.println</code> prints that string to standard output and appends a newline. This is the payoff of the Composite pattern: the caller invokes one method on one object and the entire tree serialises itself, regardless of its depth or shape.</li>
+<li><code>}</code> — The closing brace that ends the <code>main</code> method body.</li>
+<li><code>}</code> — The closing brace that ends the <code>CompositeDesignPattern</code> class body.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why Composite for a query builder?</strong><br />
+SQL WHERE clauses form a strict boolean expression tree: leaves are predicates (<code>age &gt; 18</code>), branches are logical groups (<code>AND</code>, <code>OR</code>). Any solution that handles "flat" conditions separately from "nested" conditions forces conditional logic into the caller every time conditions are processed — serialised, counted, validated, modified. Composite eliminates this by making the tree self-describing: the caller asks "what is your SQL?" and the tree answers for itself.</p>
+<p><strong>Why an abstract class instead of an interface?</strong><br />
+Both would work for this minimal example because there is no shared state in the Component. An abstract class was chosen to leave open the possibility of adding shared default behaviour (e.g., a <code>negate()</code> wrapper or a <code>validate()</code> method with a default implementation) without breaking all existing subclasses. In production systems this is often the trade-off: interface for maximum flexibility, abstract class when you anticipate shared behaviour.</p>
+<p><strong>Why varargs in the Composite constructor?</strong><br />
+Requiring callers to build a <code>List</code> before constructing a <code>UIComboCondition</code> would make the demo code at least twice as long. Varargs let the tree be assembled in a single nested expression, which directly mirrors how the logical tree is mentally structured. The defensive <code>new ArrayList&lt;&gt;(Arrays.asList(...))</code> inside the constructor means callers are never exposed to the original array reference.</p>
+<p><strong>Why wrap with parentheses in the Composite's toSql?</strong><br />
+Without parentheses, <code>a AND b OR c AND d</code> would have ambiguous precedence in SQL (different databases have different precedence rules). Wrapping every composite group in <code>(...)</code> produces unambiguous output regardless of nesting depth. It also makes the output human-readable — the parentheses directly reflect the tree structure.</p>
+<table>
+<thead>
+<tr>
+<th>Aspect</th>
+<th>Benefit</th>
+<th>Trade-off</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Uniform interface</td>
+<td>Callers are decoupled from tree shape and depth</td>
+<td>All Component operations must make sense for both leaves and composites</td>
+</tr>
+<tr>
+<td>Recursive structure</td>
+<td>Arbitrary nesting depth without changing any code</td>
+<td>Deep trees may produce stack-overflow in pathological cases</td>
+</tr>
+<tr>
+<td>Immutable leaves</td>
+<td>Thread-safe by default; safe to share across threads</td>
+<td>Modifying a leaf requires constructing a new one</td>
+</tr>
+<tr>
+<td>Op enum</td>
+<td>Compile-time enforcement; easy to add <code>NOT</code>, <code>XOR</code> later</td>
+<td>Not as easily extensible by third parties as an interface would be</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-main">Execution flow (step-by-step trace of main())</h2>
+<ol>
+<li>The JVM calls <code>CompositeDesignPattern.main()</code>. Three <code>UICondition</code> leaf objects are constructed first (Java evaluates inner constructors before outer ones): <code>UICondition("age","&gt;","18")</code>, <code>UICondition("country","=","IN")</code>, and <code>UICondition("country","=","US")</code>.</li>
+<li>The inner <code>UIComboCondition(Op.OR, leaf_IN, leaf_US)</code> is constructed. Its <code>conditions</code> list holds the two country leaf objects.</li>
+<li>The outer <code>UIComboCondition(Op.AND, leaf_age, inner_OR)</code> is constructed. Its <code>conditions</code> list holds the age leaf and the OR composite. The result is assigned to <code>tree</code> as an <code>AbstractUICondition</code> reference pointing at the outer AND composite.</li>
+<li><code>tree.toSql()</code> is called on the root (the AND composite). It opens a stream over its two children.</li>
+<li>First child: <code>leaf_age.toSql()</code> is called. Returns <code>"age &gt; '18'"</code>.</li>
+<li>Second child: <code>inner_OR.toSql()</code> is called. It opens a stream over its two children.</li>
+<li>First child of OR: <code>leaf_IN.toSql()</code> is called. Returns <code>"country = 'IN'"</code>.</li>
+<li>Second child of OR: <code>leaf_US.toSql()</code> is called. Returns <code>"country = 'US'"</code>.</li>
+<li>The OR composite collects the stream: joins <code>"country = 'IN'"</code> and <code>"country = 'US'"</code> with delimiter <code>" OR "</code>, wraps in parentheses. Returns <code>"(country = 'IN' OR country = 'US')"</code>.</li>
+<li>Back in the AND composite's stream: collects <code>"age &gt; '18'"</code> and <code>"(country = 'IN' OR country = 'US')"</code>, joins with <code>" AND "</code>, wraps in parentheses. Returns <code>"(age &gt; '18' AND (country = 'IN' OR country = 'US'))"</code>.</li>
+<li><code>System.out.println</code> prints the final string to standard output followed by a newline.</li>
+</ol>
+<h2 id="expected-output">Expected output</h2>
+<pre><code>(age &gt; '18' AND (country = 'IN' OR country = 'US'))
+</code></pre>
+<p>The outer parentheses enclose the top-level AND group. Inside, the first predicate is <code>age &gt; '18'</code>. After the <code>AND</code> keyword comes the OR subgroup, itself enclosed in parentheses: <code>(country = 'IN' OR country = 'US')</code>. The nesting directly mirrors the tree structure built in <code>main()</code>.</p>
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># Build and package (offline, using the local Maven repository)
+mvn -o clean package -DskipTests
+
+# Run the main class directly from the compiled output
+java -cp target/classes com.realusecase.patterns.CompositeDesignPattern
+</code></pre>
+<p>Alternatively, run through Maven:</p>
+<pre><code class="language-bash">mvn -o exec:java -Dexec.mainClass=&quot;com.realusecase.patterns.CompositeDesignPattern&quot;
+</code></pre>
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ul>
+<li><strong>File system tree</strong> — A <code>FileSystemNode</code> component with <code>getSize()</code>. Leaf is a <code>File</code> that returns its own byte count. Composite is a <code>Directory</code> that sums its children's sizes recursively. Used by <code>du</code>, <code>find</code>, and every IDE project-view panel.</li>
+<li><strong>UI widget hierarchy</strong> — Every GUI framework (AWT, Swing, Android View, React) models its component tree with Composite: a <code>View</code> component, leaf widgets (<code>Button</code>, <code>Label</code>) and container widgets (<code>LinearLayout</code>, <code>Panel</code>). <code>render()</code> on the root repaints the whole tree.</li>
+<li><strong>Organisation chart / reporting tree</strong> — An <code>Employee</code> component with <code>getSalaryBudget()</code>. Individual contributors are leaves. Managers are composites that sum their direct reports' budgets. Any node can be treated uniformly for payroll or headcount reporting.</li>
+<li><strong>Arithmetic expression tree</strong> — A compiler or calculator builds an expression tree: leaves are literals or variables (<code>evaluate()</code> returns their value), composites are operators (<code>Add</code>, <code>Multiply</code>) that recursively evaluate their operands. Used in parsers, calculators, and rule engines.</li>
+<li><strong>Permission / ACL rules</strong> — A <code>Rule</code> component with <code>allows(user, resource)</code>. Leaf rules check individual attributes. Composite rules combine them with AND/OR. An authorisation engine evaluates the whole rule tree by calling <code>allows()</code> on the root — the same pattern this project demonstrates, applied to access control rather than SQL.</li>
+<li><strong>Build task graph</strong> — Maven and Gradle model their build lifecycles as task composites: a <code>Task</code> component with <code>execute()</code>. Leaf tasks run a specific job. Composite tasks group others. Calling <code>execute()</code> on the root runs the whole build pipeline in the correct order.</li>
+<li><strong>Document / rich text model</strong> — A document tree (<code>Node</code> → <code>Paragraph</code>, <code>Section</code>, <code>TextRun</code>, <code>Table</code>). Operations like <code>wordCount()</code>, <code>render()</code>, or <code>findAndReplace()</code> are called on the root and propagate through the tree. This is how OOXML (Word/Docs) and HTML DOM parsers work internally.</li>
+<li><strong>Elasticsearch / Lucene query DSL</strong> — Elasticsearch's <code>QueryBuilder</code> hierarchy is a textbook Composite: <code>TermQuery</code> (leaf), <code>RangeQuery</code> (leaf), <code>BoolQuery</code> (composite with <code>must</code>, <code>should</code>, <code>mustNot</code> children). <code>toQuery()</code> on the root serialises the entire query to JSON.</li>
+</ul>
+</body>
+</html>

@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Abstract Factory Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="abstract-factory-design-pattern-creational">Abstract Factory Design Pattern (Creational)</h1>
+<p>Provide an interface for creating families of related objects — delete and update database operations — without specifying their concrete classes, so that the client can swap entire database back-ends (MongoDB, Elasticsearch) by changing a single token.</p>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>When a system must work against multiple "families" of related objects (here: a delete service and an update service for each database type), hardcoding the concrete classes inside the client couples it to every variant. The Abstract Factory pattern extracts object creation into a dedicated interface — the factory — so the client only ever sees abstract types. Swapping the factory swaps the entire family at once, guaranteeing that mismatched products (e.g., a Mongo delete paired with an Elastic update) are impossible by construction.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>A typical microservice must write the same business event to both MongoDB (the system of record) and Elasticsearch (the search index). When that event is updated or deleted, both stores must be notified. The operation router receives only a <code>DBType</code> token, asks a single factory for the correct suite of services, and fires the operations without knowing anything about how Mongo or Elastic implement them. Adding a third store (e.g., Cassandra) requires zero changes to the router: register a new pair of services and supply <code>DBType.CASSANDRA</code>.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>The pattern has four layers:</p>
+<ol>
+<li><strong>Abstract Product interfaces</strong> — <code>IPerformDeleteOperationsService</code> and <code>IPerformUpdateOperationsService</code> declare the operations every product must support, independent of any database.</li>
+<li><strong>Abstract Factory interface</strong> — <code>DataOperationServices</code> groups one delete-factory method and one update-factory method. Any object implementing it is a self-contained "toolkit" for one database family.</li>
+<li><strong>Concrete Products</strong> — four classes (<code>MongoDeleteOperationService</code>, <code>MongoUpdateOperationService</code>, <code>ElasticDeleteOperationService</code>, <code>ElasticUpdateOperationService</code>) each implement exactly one abstract product interface for one database family.</li>
+<li><strong>Concrete Factory builder</strong> — <code>DataOperationServiceFactory</code> is a registration registry. It stores all concrete products keyed by <code>DBType</code> and, when asked for a database family via <code>forDb()</code>, returns an anonymous <code>DataOperationServices</code> whose two methods read from the registry.</li>
+</ol>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code>  &lt;&lt;interface&gt;&gt;
+  DataOperationServices
+  ─────────────────────
+  + delete() : IPerformDeleteOperationsService
+  + update() : IPerformUpdateOperationsService
+          △
+          │ implements (anonymous inner class)
+          │
+DataOperationServiceFactory
+──────────────────────────────────────────────────────────────────
+- deleteServices : Map&lt;DBType, IPerformDeleteOperationsService&gt;
+- updateServices : Map&lt;DBType, IPerformUpdateOperationsService&gt;
++ register(DBType, IPerformDeleteOperationsService,
+           IPerformUpdateOperationsService) : void
++ forDb(DBType) : DataOperationServices
+──────────────────────────────────────────────────────────────────
+        │ creates / looks up
+        ▼
+  &lt;&lt;interface&gt;&gt;                        &lt;&lt;interface&gt;&gt;
+  IPerformDeleteOperationsService      IPerformUpdateOperationsService
+  ───────────────────────────          ───────────────────────────────
+  + performDeleteOperations(           + performUpdateOperations(
+      DataOperationModel)                  DataOperationModel)
+        △                                        △
+        │ implements                             │ implements
+   ┌────┴──────────────────┐       ┌─────────────┴────────────────┐
+   │                       │       │                              │
+MongoDeleteOperationService  ElasticDeleteOperationService
+MongoUpdateOperationService  ElasticUpdateOperationService
+
+  DataOperationModel              DBType (enum)
+  ───────────────────             ──────────────
+  - entityId : String             MONGO
+  + getEntityId() : String        ELASTIC
+
+  AbstractFactoryDesignPattern (Client / main)
+  ────────────────────────────────────────────
+  + main(String[]) : void
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>DBType</code></strong> — Enum sentinel that names each supported database family; used as the map key so there is no magic string comparison anywhere.</li>
+<li><strong><code>DataOperationModel</code></strong> — Immutable data-carrier that holds the entity identifier passed to every operation; decouples the "what to operate on" from "how to operate."</li>
+<li><strong><code>IPerformDeleteOperationsService</code></strong> — Abstract Product A; any class that can delete a document from some store must implement this single-method interface.</li>
+<li><strong><code>IPerformUpdateOperationsService</code></strong> — Abstract Product B; analogous contract for update operations.</li>
+<li><strong><code>DataOperationServices</code></strong> — Abstract Factory; groups a delete accessor and an update accessor so the client always obtains a matched pair.</li>
+<li><strong><code>DataOperationServiceFactory</code></strong> — Registry / Concrete Factory builder; accepts registrations at startup and synthesises anonymous <code>DataOperationServices</code> instances on demand.</li>
+<li><strong><code>MongoDeleteOperationService</code></strong> — Concrete Product A1; the Mongo-family implementation of delete.</li>
+<li><strong><code>MongoUpdateOperationService</code></strong> — Concrete Product B1; the Mongo-family implementation of update.</li>
+<li><strong><code>ElasticDeleteOperationService</code></strong> — Concrete Product A2; the Elastic-family implementation of delete.</li>
+<li><strong><code>ElasticUpdateOperationService</code></strong> — Concrete Product B2; the Elastic-family implementation of update.</li>
+<li><strong><code>AbstractFactoryDesignPattern</code></strong> — Client entry point; drives the entire flow from <code>main()</code>.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="dbtypejava"><code>DBType.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.abstractfactory;
+
+public enum DBType {
+    MONGO, ELASTIC;
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.abstractfactory;</code> — declares the Java package; places this type in the <code>abstractfactory</code> sub-package so it is co-located with the factory infrastructure rather than with concrete implementations.</li>
+<li><em>(blank line)</em> — visual separator between the package declaration and the type body, per Java convention.</li>
+<li><code>public enum DBType {</code> — declares a public enum named <code>DBType</code>; using an enum rather than a <code>String</code> or <code>int</code> constant makes the set of supported database families closed, compile-time safe, and directly usable as an <code>EnumMap</code> key without hashing overhead.</li>
+<li><code>MONGO, ELASTIC;</code> — declares the two constants of the enum: <code>MONGO</code> for MongoDB and <code>ELASTIC</code> for Elasticsearch; the semicolon is required by the Java grammar when an enum body contains only constants.</li>
+<li><code>}</code> — closes the <code>enum DBType</code> declaration.</li>
+</ul>
+<hr />
+<h3 id="dataoperationmodeljava"><code>DataOperationModel.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.abstractfactory;
+
+public class DataOperationModel {
+
+    private final String entityId;
+
+    public DataOperationModel(String entityId) {
+        this.entityId = entityId;
+    }
+
+    public String getEntityId() {
+        return entityId;
+    }
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.abstractfactory;</code> — declares the package; keeps the model alongside the factory contracts it is passed to.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>public class DataOperationModel {</code> — declares a public class; it is a plain data-carrier (not an interface) because it holds state (the entity identifier) rather than behaviour.</li>
+<li><em>(blank line)</em> — separator before the field declaration.</li>
+<li><code>private final String entityId;</code> — the sole field; <code>private</code> enforces encapsulation so callers must use the accessor; <code>final</code> makes the model immutable — once constructed, the entity identifier cannot change, which prevents accidental mutation as the same model object is passed through multiple services.</li>
+<li><em>(blank line)</em> — separator before the constructor.</li>
+<li><code>public DataOperationModel(String entityId) {</code> — public constructor; takes the entity identifier as its only argument because that is the only data the operations need to know about the entity.</li>
+<li><code>this.entityId = entityId;</code> — assigns the constructor argument to the instance field; <code>this.</code> disambiguates the field name from the parameter name which share the same identifier.</li>
+<li><code>}</code> — closes the constructor body.</li>
+<li><em>(blank line)</em> — separator before the accessor.</li>
+<li><code>public String getEntityId() {</code> — public read accessor; allows the concrete product classes to read the entity identifier without giving them write access.</li>
+<li><code>return entityId;</code> — returns the stored field value.</li>
+<li><code>}</code> — closes <code>getEntityId()</code>.</li>
+<li><code>}</code> — closes the <code>DataOperationModel</code> class.</li>
+</ul>
+<hr />
+<h3 id="iperformdeleteoperationsservicejava"><code>IPerformDeleteOperationsService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.abstractfactory;
+
+public interface IPerformDeleteOperationsService {
+
+    void performDeleteOperations(DataOperationModel dataOperationModel);
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.abstractfactory;</code> — declares the package; placing the interface here (not in <code>concret</code>) means the contract is visible to both the factory layer and the concrete implementations.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>public interface IPerformDeleteOperationsService {</code> — declares a public interface; an interface rather than an abstract class is used because delete implementations for different databases share no implementation code, only the method signature.</li>
+<li><em>(blank line)</em> — separator before the method signature.</li>
+<li><code>void performDeleteOperations(DataOperationModel dataOperationModel);</code> — the single abstract method (SAM); <code>void</code> because deleting is a side-effecting operation with no return value needed by the caller; <code>DataOperationModel</code> carries the entity identifier so every implementation knows what to delete without the caller passing database-specific parameters.</li>
+<li><code>}</code> — closes the interface.</li>
+</ul>
+<hr />
+<h3 id="iperformupdateoperationsservicejava"><code>IPerformUpdateOperationsService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.abstractfactory;
+
+public interface IPerformUpdateOperationsService {
+
+    void performUpdateOperations(DataOperationModel dataOperationModel);
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.abstractfactory;</code> — declares the package; same reasoning as the delete interface.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>public interface IPerformUpdateOperationsService {</code> — declares the second Abstract Product interface; keeping delete and update as separate interfaces rather than one combined interface follows the Interface Segregation Principle — a class that can only delete does not have to implement an update method.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>void performUpdateOperations(DataOperationModel dataOperationModel);</code> — the SAM for update; <code>DataOperationModel</code> carries the entity identifier so the implementation knows which document to update.</li>
+<li><code>}</code> — closes the interface.</li>
+</ul>
+<hr />
+<h3 id="dataoperationservicesjava"><code>DataOperationServices.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.abstractfactory;
+
+public interface DataOperationServices {
+
+    IPerformDeleteOperationsService delete();
+
+    IPerformUpdateOperationsService update();
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.abstractfactory;</code> — declares the package; this is the central Abstract Factory interface and belongs with the other factory-layer types.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>public interface DataOperationServices {</code> — declares the Abstract Factory interface; any object that implements it can supply a matched delete service and a matched update service for one database family; the client codes against this interface alone.</li>
+<li><em>(blank line)</em> — separator before the first method.</li>
+<li><code>IPerformDeleteOperationsService delete();</code> — factory method that returns Abstract Product A; the return type is the interface, not any concrete class, which is what makes the factory "abstract" — callers never see the concrete product type.</li>
+<li><em>(blank line)</em> — separator between method declarations.</li>
+<li><code>IPerformUpdateOperationsService update();</code> — factory method that returns Abstract Product B; together with <code>delete()</code> this interface guarantees that a caller who obtains a <code>DataOperationServices</code> for a given <code>DBType</code> will always get a consistently matched pair of operations for that database.</li>
+<li><code>}</code> — closes the interface.</li>
+</ul>
+<hr />
+<h3 id="dataoperationservicefactoryjava"><code>DataOperationServiceFactory.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.abstractfactory;
+
+import java.util.EnumMap;
+import java.util.Map;
+
+public class DataOperationServiceFactory {
+
+    private final Map&lt;DBType, IPerformDeleteOperationsService&gt; deleteServices =
+            new EnumMap&lt;&gt;(DBType.class);
+    private final Map&lt;DBType, IPerformUpdateOperationsService&gt; updateServices =
+            new EnumMap&lt;&gt;(DBType.class);
+
+    public void register(DBType dbType, IPerformDeleteOperationsService deleteService,
+            IPerformUpdateOperationsService updateService) {
+        deleteServices.put(dbType, deleteService);
+        updateServices.put(dbType, updateService);
+    }
+
+    public DataOperationServices forDb(final DBType dbType) {
+        return new DataOperationServices() {
+            @Override
+            public IPerformDeleteOperationsService delete() {
+                return deleteServices.get(dbType);
+            }
+
+            @Override
+            public IPerformUpdateOperationsService update() {
+                return updateServices.get(dbType);
+            }
+        };
+    }
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.abstractfactory;</code> — declares the package; the factory belongs with the abstract contracts it manages.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>import java.util.EnumMap;</code> — brings <code>EnumMap</code> into scope; chosen over <code>HashMap</code> because <code>EnumMap</code> is backed by a simple array indexed by enum ordinal, which is faster and uses less memory than a general-purpose hash table for small, fixed key sets.</li>
+<li><code>import java.util.Map;</code> — brings the <code>Map</code> interface into scope so the field type can be declared against the interface, not the implementation.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>public class DataOperationServiceFactory {</code> — declares a public concrete class; it is a class rather than an interface because it holds mutable state (the two maps) and provides a registration method.</li>
+<li><em>(blank line)</em> — separator before fields.</li>
+<li><code>private final Map&lt;DBType, IPerformDeleteOperationsService&gt; deleteServices =</code> — declares the delete-service registry; <code>private</code> hides the map from callers; <code>final</code> ensures the reference to the map itself never changes (the map is still mutable, but it cannot be replaced by a new instance); the key is <code>DBType</code> and the value is the abstract product interface so the map stores any delete implementation.</li>
+<li><code>new EnumMap&lt;&gt;(DBType.class);</code> — continuation of the field initialiser; <code>DBType.class</code> is the key type token required by <code>EnumMap</code> to size its internal array correctly; this line completes the initialisation of <code>deleteServices</code>.</li>
+<li><code>private final Map&lt;DBType, IPerformUpdateOperationsService&gt; updateServices =</code> — declares the update-service registry; structurally identical reasoning as <code>deleteServices</code>, but typed to the update abstract product interface.</li>
+<li><code>new EnumMap&lt;&gt;(DBType.class);</code> — initialises <code>updateServices</code> with an <code>EnumMap</code> keyed on <code>DBType</code>.</li>
+<li><em>(blank line)</em> — separator before the first method.</li>
+<li><code>public void register(DBType dbType, IPerformDeleteOperationsService deleteService,</code> — opens the <code>register</code> method signature; accepts both a delete and an update service in one call so the caller is forced to supply a complete, matched pair — it is impossible to register only one half.</li>
+<li><code>IPerformUpdateOperationsService updateService) {</code> — continuation of the parameter list; the parameter types are the abstract interfaces, so any concrete implementation (Mongo, Elastic, or future additions) can be registered without changing this class.</li>
+<li><code>deleteServices.put(dbType, deleteService);</code> — stores the delete service under the given <code>DBType</code> key; <code>put</code> replaces any previously registered service for the same key, allowing re-registration.</li>
+<li><code>updateServices.put(dbType, updateService);</code> — stores the update service under the same key; keeping the two maps separate rather than using a single map of pairs makes each lookup O(1) without needing to unpack a wrapper object.</li>
+<li><code>}</code> — closes the <code>register</code> method body.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>public DataOperationServices forDb(final DBType dbType) {</code> — returns a <code>DataOperationServices</code> instance for the requested database family; the return type is the abstract factory interface so the caller never sees the anonymous class; <code>final</code> on the parameter is required because the parameter is captured by the anonymous inner class defined in the method body — Java mandates that captured local variables be effectively final.</li>
+<li><code>return new DataOperationServices() {</code> — creates and returns an anonymous class that implements <code>DataOperationServices</code>; using an anonymous class here avoids the need to define separate <code>MongoDataOperationServices</code> and <code>ElasticDataOperationServices</code> concrete factory classes — the factory is synthesised on demand by closing over the <code>dbType</code> key and the two registry maps.</li>
+<li><code>@Override</code> — annotation that tells the compiler to verify the following method actually overrides a method from <code>DataOperationServices</code>; raises a compile error if the signature is wrong, which protects against typos.</li>
+<li><code>public IPerformDeleteOperationsService delete() {</code> — implements the <code>delete()</code> factory method of the abstract factory; declared <code>public</code> to satisfy the interface contract.</li>
+<li><code>return deleteServices.get(dbType);</code> — looks up the pre-registered delete service for the captured <code>dbType</code>; the <code>dbType</code> variable is captured from the enclosing method's parameter, which is why it had to be <code>final</code> — this is the closure that ties each anonymous factory instance to its database family.</li>
+<li><code>}</code> — closes the <code>delete()</code> method body inside the anonymous class.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>@Override</code> — same verification annotation for the <code>update()</code> method.</li>
+<li><code>public IPerformUpdateOperationsService update() {</code> — implements the <code>update()</code> factory method of the abstract factory.</li>
+<li><code>return updateServices.get(dbType);</code> — looks up the update service for the same captured <code>dbType</code>, guaranteeing that <code>delete()</code> and <code>update()</code> always return services from the same registered family.</li>
+<li><code>}</code> — closes the <code>update()</code> method body inside the anonymous class.</li>
+<li><code>};</code> — closes the anonymous class body and the <code>return</code> statement; the semicolon terminates the statement.</li>
+<li><code>}</code> — closes the <code>forDb()</code> method body.</li>
+<li><code>}</code> — closes the <code>DataOperationServiceFactory</code> class.</li>
+</ul>
+<hr />
+<h3 id="mongodeleteoperationservicejava"><code>MongoDeleteOperationService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.abstractfactory.concret;
+
+import com.realusecase.patterns.abstractfactory.DataOperationModel;
+import com.realusecase.patterns.abstractfactory.IPerformDeleteOperationsService;
+
+public class MongoDeleteOperationService implements IPerformDeleteOperationsService {
+
+    @Override
+    public void performDeleteOperations(DataOperationModel dataOperationModel) {
+        System.out.println(&quot;mongo: deleting references of &quot; + dataOperationModel.getEntityId());
+    }
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.abstractfactory.concret;</code> — declares the sub-package <code>concret</code> (short for "concrete"); all four concrete product classes share this package, segregating implementations from abstract contracts; if new database families are added their classes also land here without touching the factory layer.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.DataOperationModel;</code> — brings <code>DataOperationModel</code> into scope so the method parameter type can be referenced by its simple name.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.IPerformDeleteOperationsService;</code> — brings the abstract product interface into scope so this class can declare <code>implements</code> against it.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>public class MongoDeleteOperationService implements IPerformDeleteOperationsService {</code> — declares the Mongo-family Concrete Product A; <code>implements IPerformDeleteOperationsService</code> is the compile-time contract that guarantees this class provides <code>performDeleteOperations</code> — without this declaration the class could not be stored in <code>Map&lt;DBType, IPerformDeleteOperationsService&gt;</code>.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>@Override</code> — verifies that the following method matches the inherited signature from the interface; a compile error would occur if the method name or parameters did not match.</li>
+<li><code>public void performDeleteOperations(DataOperationModel dataOperationModel) {</code> — implements the single abstract method; <code>public</code> satisfies the interface visibility rule (interface methods are implicitly public, so the override must also be public).</li>
+<li><code>System.out.println("mongo: deleting references of " + dataOperationModel.getEntityId());</code> — the concrete Mongo-specific behaviour; uses <code>System.out.println</code> to simulate the database call; calls <code>getEntityId()</code> on the model to include the target entity in the log message; string concatenation with <code>+</code> assembles the message.</li>
+<li><code>}</code> — closes the <code>performDeleteOperations</code> method body.</li>
+<li><code>}</code> — closes the <code>MongoDeleteOperationService</code> class.</li>
+</ul>
+<hr />
+<h3 id="mongoupdateoperationservicejava"><code>MongoUpdateOperationService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.abstractfactory.concret;
+
+import com.realusecase.patterns.abstractfactory.DataOperationModel;
+import com.realusecase.patterns.abstractfactory.IPerformUpdateOperationsService;
+
+public class MongoUpdateOperationService implements IPerformUpdateOperationsService {
+
+    @Override
+    public void performUpdateOperations(DataOperationModel dataOperationModel) {
+        System.out.println(&quot;mongo: updating references of &quot; + dataOperationModel.getEntityId());
+    }
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.abstractfactory.concret;</code> — declares the concrete sub-package, same as the other concrete classes.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.DataOperationModel;</code> — brings <code>DataOperationModel</code> into scope for use as the parameter type.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.IPerformUpdateOperationsService;</code> — brings the Abstract Product B interface into scope so this class can declare <code>implements</code> against it.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>public class MongoUpdateOperationService implements IPerformUpdateOperationsService {</code> — declares the Mongo-family Concrete Product B; its <code>implements</code> clause makes it storable in <code>Map&lt;DBType, IPerformUpdateOperationsService&gt;</code>.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>@Override</code> — compile-time guard that the method signature matches the interface's abstract method.</li>
+<li><code>public void performUpdateOperations(DataOperationModel dataOperationModel) {</code> — implements the single abstract method from <code>IPerformUpdateOperationsService</code>.</li>
+<li><code>System.out.println("mongo: updating references of " + dataOperationModel.getEntityId());</code> — simulates a Mongo update by printing to stdout; the message prefix <code>"mongo: "</code> makes it immediately clear which database family is executing, which is useful when tracing the pattern's behaviour.</li>
+<li><code>}</code> — closes <code>performUpdateOperations</code>.</li>
+<li><code>}</code> — closes the class.</li>
+</ul>
+<hr />
+<h3 id="elasticdeleteoperationservicejava"><code>ElasticDeleteOperationService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.abstractfactory.concret;
+
+import com.realusecase.patterns.abstractfactory.DataOperationModel;
+import com.realusecase.patterns.abstractfactory.IPerformDeleteOperationsService;
+
+public class ElasticDeleteOperationService implements IPerformDeleteOperationsService {
+
+    @Override
+    public void performDeleteOperations(DataOperationModel dataOperationModel) {
+        System.out.println(&quot;elastic: deleting references of &quot; + dataOperationModel.getEntityId());
+    }
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.abstractfactory.concret;</code> — places the class in the concrete sub-package alongside the other implementations.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.DataOperationModel;</code> — brings the data-carrier into scope.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.IPerformDeleteOperationsService;</code> — brings the Abstract Product A interface into scope.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>public class ElasticDeleteOperationService implements IPerformDeleteOperationsService {</code> — declares the Elastic-family Concrete Product A; its structure is deliberately parallel to <code>MongoDeleteOperationService</code> — same interface, different implementation detail inside the method body.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>@Override</code> — compile-time verification of the method signature.</li>
+<li><code>public void performDeleteOperations(DataOperationModel dataOperationModel) {</code> — implements the SAM from <code>IPerformDeleteOperationsService</code> for Elasticsearch.</li>
+<li><code>System.out.println("elastic: deleting references of " + dataOperationModel.getEntityId());</code> — simulates an Elasticsearch delete-by-id request; the prefix <code>"elastic: "</code> distinguishes this output from the Mongo variant when both run in the same <code>main()</code>.</li>
+<li><code>}</code> — closes the method body.</li>
+<li><code>}</code> — closes the class.</li>
+</ul>
+<hr />
+<h3 id="elasticupdateoperationservicejava"><code>ElasticUpdateOperationService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.abstractfactory.concret;
+
+import com.realusecase.patterns.abstractfactory.DataOperationModel;
+import com.realusecase.patterns.abstractfactory.IPerformUpdateOperationsService;
+
+public class ElasticUpdateOperationService implements IPerformUpdateOperationsService {
+
+    @Override
+    public void performUpdateOperations(DataOperationModel dataOperationModel) {
+        System.out.println(&quot;elastic: updating references of &quot; + dataOperationModel.getEntityId());
+    }
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns.abstractfactory.concret;</code> — concrete sub-package declaration.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.DataOperationModel;</code> — brings the data-carrier into scope.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.IPerformUpdateOperationsService;</code> — brings Abstract Product B into scope.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>public class ElasticUpdateOperationService implements IPerformUpdateOperationsService {</code> — declares the Elastic-family Concrete Product B; completes the Elastic family by providing the update counterpart to <code>ElasticDeleteOperationService</code>.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>@Override</code> — verifies the method override.</li>
+<li><code>public void performUpdateOperations(DataOperationModel dataOperationModel) {</code> — implements the SAM from <code>IPerformUpdateOperationsService</code> for Elasticsearch.</li>
+<li><code>System.out.println("elastic: updating references of " + dataOperationModel.getEntityId());</code> — simulates an Elasticsearch update-by-id call; <code>dataOperationModel.getEntityId()</code> retrieves <code>"e1"</code> at runtime.</li>
+<li><code>}</code> — closes the method body.</li>
+<li><code>}</code> — closes the class.</li>
+</ul>
+<hr />
+<h3 id="abstractfactorydesignpatternjava"><code>AbstractFactoryDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.abstractfactory.DBType;
+import com.realusecase.patterns.abstractfactory.DataOperationModel;
+import com.realusecase.patterns.abstractfactory.DataOperationServiceFactory;
+import com.realusecase.patterns.abstractfactory.DataOperationServices;
+import com.realusecase.patterns.abstractfactory.concret.ElasticDeleteOperationService;
+import com.realusecase.patterns.abstractfactory.concret.ElasticUpdateOperationService;
+import com.realusecase.patterns.abstractfactory.concret.MongoDeleteOperationService;
+import com.realusecase.patterns.abstractfactory.concret.MongoUpdateOperationService;
+
+public class AbstractFactoryDesignPattern {
+
+    public static void main(String[] args) {
+        DataOperationServiceFactory factory = new DataOperationServiceFactory();
+        factory.register(DBType.MONGO, new MongoDeleteOperationService(),
+                new MongoUpdateOperationService());
+        factory.register(DBType.ELASTIC, new ElasticDeleteOperationService(),
+                new ElasticUpdateOperationService());
+
+        DataOperationModel model = new DataOperationModel(&quot;e1&quot;);
+
+        DataOperationServices mongo = factory.forDb(DBType.MONGO);
+        mongo.delete().performDeleteOperations(model);
+        mongo.update().performUpdateOperations(model);
+
+        DataOperationServices elastic = factory.forDb(DBType.ELASTIC);
+        elastic.delete().performDeleteOperations(model);
+        elastic.update().performUpdateOperations(model);
+    }
+}
+</code></pre>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — places the entry-point class in the top-level <code>patterns</code> package, one level above the factory infrastructure; this reflects that the client class is a consumer of the pattern, not part of its implementation.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.DBType;</code> — brings <code>DBType</code> into scope so its constants <code>MONGO</code> and <code>ELASTIC</code> can be used by simple name.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.DataOperationModel;</code> — brings the data-carrier into scope so the <code>model</code> variable can be declared.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.DataOperationServiceFactory;</code> — brings the registry/factory builder into scope so <code>factory</code> can be instantiated.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.DataOperationServices;</code> — brings the Abstract Factory interface into scope; the variables <code>mongo</code> and <code>elastic</code> are declared against this interface, not against any concrete type — this is the key abstraction the pattern provides.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.concret.ElasticDeleteOperationService;</code> — brings the Elastic delete concrete product into scope for the registration call; this is the only place in the client where a concrete product class appears directly — after registration all interactions go through interfaces.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.concret.ElasticUpdateOperationService;</code> — brings the Elastic update concrete product into scope for registration.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.concret.MongoDeleteOperationService;</code> — brings the Mongo delete concrete product into scope for registration.</li>
+<li><code>import com.realusecase.patterns.abstractfactory.concret.MongoUpdateOperationService;</code> — brings the Mongo update concrete product into scope for registration.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>public class AbstractFactoryDesignPattern {</code> — declares the public entry-point class; named after the pattern it demonstrates.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>public static void main(String[] args) {</code> — the standard Java entry point; <code>static</code> because the JVM calls it without instantiating the class; <code>String[] args</code> receives command-line arguments (none are used here).</li>
+<li><code>DataOperationServiceFactory factory = new DataOperationServiceFactory();</code> — creates the registry; at this point both internal maps are empty <code>EnumMap</code> instances; declared as the concrete class (not an interface) because <code>DataOperationServiceFactory</code> is used for its <code>register()</code> method which is not part of any interface.</li>
+<li><code>factory.register(DBType.MONGO, new MongoDeleteOperationService(),</code> — first registration call; passes <code>DBType.MONGO</code> as the key and a fresh <code>MongoDeleteOperationService</code> instance as the delete product; the line continues on the next line due to length.</li>
+<li><code>new MongoUpdateOperationService());</code> — continuation: passes a fresh <code>MongoUpdateOperationService</code> as the update product; the closing <code>)</code> and <code>;</code> end the <code>register</code> call; after this line <code>deleteServices</code> and <code>updateServices</code> each have one entry keyed to <code>MONGO</code>.</li>
+<li><code>factory.register(DBType.ELASTIC, new ElasticDeleteOperationService(),</code> — second registration; passes <code>DBType.ELASTIC</code> and a fresh <code>ElasticDeleteOperationService</code>.</li>
+<li><code>new ElasticUpdateOperationService());</code> — continuation: passes a fresh <code>ElasticUpdateOperationService</code>; after this line both maps are fully populated with two entries each.</li>
+<li><em>(blank line)</em> — separator between setup and usage.</li>
+<li><code>DataOperationModel model = new DataOperationModel("e1");</code> — creates the shared data-carrier with entity ID <code>"e1"</code>; this single object is reused for all four operation calls to demonstrate that the same request can be processed by different database families without modification.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>DataOperationServices mongo = factory.forDb(DBType.MONGO);</code> — asks the factory for the Mongo family; <code>factory.forDb</code> constructs and returns an anonymous <code>DataOperationServices</code> instance that has captured <code>DBType.MONGO</code> in its closure; the variable type is the abstract factory interface <code>DataOperationServices</code>, not a concrete class.</li>
+<li><code>mongo.delete().performDeleteOperations(model);</code> — calls <code>mongo.delete()</code> which returns the <code>MongoDeleteOperationService</code> stored in the registry, then immediately calls <code>performDeleteOperations(model)</code> on it; this is a method chain; the call prints <code>"mongo: deleting references of e1"</code>.</li>
+<li><code>mongo.update().performUpdateOperations(model);</code> — same chain for update; calls <code>mongo.update()</code> which returns <code>MongoUpdateOperationService</code>, then <code>performUpdateOperations(model)</code>; prints <code>"mongo: updating references of e1"</code>.</li>
+<li><em>(blank line)</em> — separator.</li>
+<li><code>DataOperationServices elastic = factory.forDb(DBType.ELASTIC);</code> — asks the factory for the Elastic family; returns a different anonymous <code>DataOperationServices</code> whose closure captures <code>DBType.ELASTIC</code>; assigned to a variable of type <code>DataOperationServices</code> — the same abstract type as <code>mongo</code>, making the usage code structurally identical for both families.</li>
+<li><code>elastic.delete().performDeleteOperations(model);</code> — dispatches to <code>ElasticDeleteOperationService.performDeleteOperations</code>; prints <code>"elastic: deleting references of e1"</code>.</li>
+<li><code>elastic.update().performUpdateOperations(model);</code> — dispatches to <code>ElasticUpdateOperationService.performUpdateOperations</code>; prints <code>"elastic: updating references of e1"</code>.</li>
+<li><code>}</code> — closes the <code>main</code> method body.</li>
+<li><code>}</code> — closes the <code>AbstractFactoryDesignPattern</code> class.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why Abstract Factory here?</strong><br />
+The system has two orthogonal axes of variation: the database family (Mongo vs Elastic) and the operation type (delete vs update). Without Abstract Factory the client would contain a switch or if/else tree to select both dimensions; adding a third database would require editing the client. With Abstract Factory the client is frozen — it calls <code>factory.forDb(type)</code> and then <code>.delete()</code> or <code>.update()</code> regardless of how many database families exist.</p>
+<p><strong>Why <code>EnumMap</code> instead of <code>HashMap</code>?</strong><br />
+<code>EnumMap</code> uses an array indexed by enum ordinal internally. Because <code>DBType</code> has two constants, the map is backed by a two-element array. Lookup is an array read — O(1) with no hash computation, no collision handling, and minimal memory overhead. <code>HashMap</code> would work but wastes memory on load-factor management for a two-entry map.</p>
+<p><strong>Why separate maps for delete and update rather than a map of pairs?</strong><br />
+Keeping two independent maps means a lookup for delete never touches the update map's memory and vice versa. It also means each map is typed precisely: <code>Map&lt;DBType, IPerformDeleteOperationsService&gt;</code> does not require any unchecked cast or unwrapping, whereas a <code>Map&lt;DBType, Pair&lt;...&gt;&gt;</code> would require accessing <code>.first</code> or <code>.second</code> and would be less self-documenting.</p>
+<p><strong>Why an anonymous class in <code>forDb()</code> rather than named concrete factory classes?</strong><br />
+Named classes (<code>MongoDataOperationServices</code>, <code>ElasticDataOperationServices</code>) would each repeat the pattern of capturing a <code>DBType</code> and delegating to the same two maps. The anonymous class is synthesised once from a single template, closes over the <code>dbType</code> parameter, and is returned. Adding a third family requires one <code>register()</code> call only; no new class file is needed.</p>
+<p><strong>Why <code>final</code> on the <code>dbType</code> parameter in <code>forDb()</code>?</strong><br />
+The anonymous class captures <code>dbType</code> as a closure variable. Java requires captured local variables to be effectively final (unchanged after capture) to prevent the captured value from diverging from the local variable. The explicit <code>final</code> keyword makes this requirement visible and enforced by the compiler rather than relying on the programmer to avoid reassignment.</p>
+<p><strong>Trade-offs:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Benefit</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Adding a database family is one <code>register()</code> call</td>
+<td>Concrete product classes must be known at registration time (startup); late binding requires re-registration</td>
+</tr>
+<tr>
+<td>Client code is identical for all families</td>
+<td>A missing registration (<code>forDb()</code> called before <code>register()</code>) returns <code>null</code> from the map — no graceful error</td>
+</tr>
+<tr>
+<td>Factory is open for extension (register new families) without modifying existing code</td>
+<td>The factory itself does not validate that delete and update services belong to the same family — a caller could accidentally cross-wire Mongo delete with Elastic update</td>
+</tr>
+<tr>
+<td>Two fine-grained product interfaces (ISP)</td>
+<td>More files/interfaces than a single god-interface approach</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when <code>main()</code> runs)</h2>
+<ol>
+<li>
+<p><code>new DataOperationServiceFactory()</code> is called. The constructor initialises <code>deleteServices</code> and <code>updateServices</code> as empty <code>EnumMap&lt;DBType, ...&gt;</code> instances.</p>
+</li>
+<li>
+<p><code>factory.register(DBType.MONGO, new MongoDeleteOperationService(), new MongoUpdateOperationService())</code> is called. <code>deleteServices</code> is now <code>{MONGO -&gt; MongoDeleteOperationService@X}</code>. <code>updateServices</code> is now <code>{MONGO -&gt; MongoUpdateOperationService@Y}</code>.</p>
+</li>
+<li>
+<p><code>factory.register(DBType.ELASTIC, new ElasticDeleteOperationService(), new ElasticUpdateOperationService())</code> is called. <code>deleteServices</code> is now <code>{MONGO -&gt; ..., ELASTIC -&gt; ElasticDeleteOperationService@Z}</code>. <code>updateServices</code> is now <code>{MONGO -&gt; ..., ELASTIC -&gt; ElasticUpdateOperationService@W}</code>.</p>
+</li>
+<li>
+<p><code>new DataOperationModel("e1")</code> is called. A model object is created; its <code>entityId</code> field is set to the string <code>"e1"</code>.</p>
+</li>
+<li>
+<p><code>factory.forDb(DBType.MONGO)</code> is called. An anonymous <code>DataOperationServices</code> instance is created, capturing <code>dbType = DBType.MONGO</code>. The instance is assigned to <code>mongo</code>.</p>
+</li>
+<li>
+<p><code>mongo.delete()</code> is called on the anonymous instance. It executes <code>deleteServices.get(MONGO)</code> and returns <code>MongoDeleteOperationService@X</code>.</p>
+</li>
+<li>
+<p><code>.performDeleteOperations(model)</code> is called on <code>MongoDeleteOperationService@X</code>. It calls <code>model.getEntityId()</code> which returns <code>"e1"</code>. It prints:<br />
+<code>mongo: deleting references of e1</code></p>
+</li>
+<li>
+<p><code>mongo.update()</code> is called. It executes <code>updateServices.get(MONGO)</code> and returns <code>MongoUpdateOperationService@Y</code>.</p>
+</li>
+<li>
+<p><code>.performUpdateOperations(model)</code> is called on <code>MongoUpdateOperationService@Y</code>. It calls <code>model.getEntityId()</code> which returns <code>"e1"</code>. It prints:<br />
+<code>mongo: updating references of e1</code></p>
+</li>
+<li>
+<p><code>factory.forDb(DBType.ELASTIC)</code> is called. A new anonymous <code>DataOperationServices</code> instance is created, capturing <code>dbType = DBType.ELASTIC</code>. Assigned to <code>elastic</code>.</p>
+</li>
+<li>
+<p><code>elastic.delete()</code> is called. It executes <code>deleteServices.get(ELASTIC)</code> and returns <code>ElasticDeleteOperationService@Z</code>.</p>
+</li>
+<li>
+<p><code>.performDeleteOperations(model)</code> is called on <code>ElasticDeleteOperationService@Z</code>. Prints:<br />
+<code>elastic: deleting references of e1</code></p>
+</li>
+<li>
+<p><code>elastic.update()</code> is called. It executes <code>updateServices.get(ELASTIC)</code> and returns <code>ElasticUpdateOperationService@W</code>.</p>
+</li>
+<li>
+<p><code>.performUpdateOperations(model)</code> is called on <code>ElasticUpdateOperationService@W</code>. Prints:<br />
+<code>elastic: updating references of e1</code></p>
+</li>
+<li>
+<p><code>main()</code> returns. The JVM exits.</p>
+</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>mongo: deleting references of e1
+mongo: updating references of e1
+elastic: deleting references of e1
+elastic: updating references of e1
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash">cd /home/gaian/Videos/Design-Pattern-RealUseCase/RealUseCase_Creational/RealUseCase_Abstract_Factory_Design_Pattern
+
+# Build (requires the parent POM to be installed first if running standalone)
+mvn clean package -DskipTests
+
+# Run
+java -cp target/classes com.realusecase.patterns.AbstractFactoryDesignPattern
+</code></pre>
+<p>If the parent multi-module reactor has already been built, the <code>-pl</code> shortcut from the root also works:</p>
+<pre><code class="language-bash">cd /home/gaian/Videos/Design-Pattern-RealUseCase
+mvn clean package -pl RealUseCase_Creational/RealUseCase_Abstract_Factory_Design_Pattern -am -DskipTests
+java -cp RealUseCase_Creational/RealUseCase_Abstract_Factory_Design_Pattern/target/classes \
+     com.realusecase.patterns.AbstractFactoryDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ul>
+<li>
+<p><strong>Payment gateways</strong> — A checkout service needs to create an authorise, capture, and refund handler that all belong to the same provider (Stripe, PayPal, Braintree). Abstract Factory ensures a Stripe authorise is never paired with a PayPal refund.</p>
+</li>
+<li>
+<p><strong>Notification channels</strong> — A platform must send an email-body formatter, an email-subject formatter, and an email-sender that all target the same carrier (SendGrid, SES, Mailgun). The factory guarantees channel consistency.</p>
+</li>
+<li>
+<p><strong>Cloud provider SDK wrappers</strong> — An infrastructure library abstracts object-storage, secret-manager, and queue clients; the factory ensures all three are wired to the same provider (AWS, GCP, Azure) without any if/else in the application layer.</p>
+</li>
+<li>
+<p><strong>UI theme families</strong> — A desktop toolkit must create a button, a text-field, and a scroll-bar that all render in the same visual theme (Light, Dark, High-Contrast). The factory prevents mixing widgets from different themes.</p>
+</li>
+<li>
+<p><strong>Test doubles</strong> — A test harness must supply a mock HTTP client, a mock clock, and a mock ID generator that all share the same "simulated world" state. The Abstract Factory binds them together so test code can swap the entire simulated environment in one call.</p>
+</li>
+<li>
+<p><strong>Multi-tenant data pipelines</strong> — A pipeline engine must route ingestion, transformation, and egress to the same tenant-specific implementations (TenantA uses Kafka + Avro + S3; TenantB uses Kinesis + Protobuf + GCS). Registering per-tenant factories at startup keeps the pipeline core free of tenant logic.</p>
+</li>
+</ul>
+</body>
+</html>

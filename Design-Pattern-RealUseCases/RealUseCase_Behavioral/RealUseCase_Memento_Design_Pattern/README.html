@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Memento Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<p>Now I have all files. Let me trace the execution manually before writing.</p>
+<ul>
+<li><code>state=""</code>, <code>seq=0</code></li>
+<li><code>apply("created")</code> -&gt; <code>state="created"</code>, <code>seq=1</code></li>
+<li><code>apply("updated")</code> -&gt; <code>state="created,updated"</code>, <code>seq=2</code></li>
+<li><code>createSnapshot()</code> -&gt; <code>AuditSnapshot(seq=2, stateJson="created,updated")</code> saved to replayService</li>
+<li><code>apply("deleted")</code> -&gt; <code>state="created,updated,deleted"</code>, <code>seq=3</code></li>
+<li><code>println("current: " + getState())</code> -&gt; prints <code>current: created,updated,deleted</code></li>
+<li><code>restore(latest())</code> -&gt; <code>state="created,updated"</code>, <code>seq=2</code></li>
+<li><code>println("restored: " + getState())</code> -&gt; prints <code>restored: created,updated</code></li>
+</ul>
+<h1 id="memento-design-pattern-behavioral">Memento Design Pattern (Behavioral)</h1>
+<p>Capture and externalize an object's internal state so it can be restored later — without violating encapsulation.</p>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>The Memento pattern solves the problem of needing to undo or roll back an object to a previous state while keeping that state hidden from all other objects. The originator object creates a lightweight snapshot (the memento) that stores whatever state is needed for restoration. A separate caretaker holds onto those snapshots and hands them back on demand, but it never inspects or modifies them — the internal layout of the state stays private to the originator.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>In event-sourced or audit-heavy systems, every mutation to a resource is recorded as a named event (<code>created</code>, <code>updated</code>, <code>deleted</code>). Periodically the system takes a <strong>snapshot</strong> — a compact, point-in-time copy of the fully-reduced state — so that replaying state does not have to start from the beginning of the event log. When a rollback or replay is requested, the service loads the nearest snapshot and resumes from there. This project models exactly that workflow: <code>Resource</code> is the entity being mutated, <code>AuditSnapshot</code> is the snapshot record, and <code>ReplayService</code> is the snapshot store that a replay or rollback job would call.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>The pattern has three roles:</p>
+<table>
+<thead>
+<tr>
+<th>GoF role</th>
+<th>Class in this project</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Originator</td>
+<td><code>Resource</code></td>
+<td>Owns the mutable state; creates snapshots and restores from them</td>
+</tr>
+<tr>
+<td>Memento</td>
+<td><code>AuditSnapshot</code></td>
+<td>Immutable value object that carries the saved state</td>
+</tr>
+<tr>
+<td>Caretaker</td>
+<td><code>ReplayService</code></td>
+<td>Stores and retrieves snapshots; never reads their internals</td>
+</tr>
+</tbody>
+</table>
+<p>The originator decides what to save (<code>createSnapshot</code>) and how to restore it (<code>restore</code>). The caretaker only calls those two operations; it never touches the fields inside the snapshot. This hard boundary is what preserves encapsulation.</p>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code> ┌──────────────────────┐          ┌──────────────────────────┐
+ │      Resource        │ creates  │      AuditSnapshot       │
+ │  (Originator)        │─────────&gt;│  (Memento)               │
+ │ ─────────────────── │          │ ──────────────────────── │
+ │ - state: String      │          │ - lastEventSeq: long     │
+ │ - seq: long          │          │ - stateJson: String      │
+ │ ─────────────────── │          │ ──────────────────────── │
+ │ + apply(event)       │          │ + getLastEventSeq()      │
+ │ + createSnapshot()   │          │ + getStateJson()         │
+ │ + restore(snapshot)  │          └──────────────────────────┘
+ │ + getState()         │                       ^
+ └──────────────────────┘                       │ stores/returns
+                                   ┌────────────┴─────────────┐
+                                   │      ReplayService       │
+                                   │  (Caretaker)             │
+                                   │ ──────────────────────── │
+                                   │ - snapshots: List&lt;&gt;      │
+                                   │ ──────────────────────── │
+                                   │ + save(snapshot)         │
+                                   │ + latest()               │
+                                   └──────────────────────────┘
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>AuditSnapshot</code></strong> — The memento. An immutable value object that packages a resource's state at one point in time. It exposes only read accessors; no setters exist, so its contents can never be changed after construction.</li>
+<li><strong><code>Resource</code></strong> — The originator. Holds the live, mutable state of the domain entity being tracked. It is the only class that knows the meaning and structure of its own state, so it is also the only class that builds and consumes snapshots.</li>
+<li><strong><code>ReplayService</code></strong> — The caretaker. A simple ordered store for snapshots. It neither reads nor interprets the data inside a snapshot; it just saves and returns them.</li>
+<li><strong><code>MementoDesignPattern</code></strong> — The entry point (<code>main</code>). Wires the originator and caretaker together, drives the apply/snapshot/restore lifecycle, and prints observable state to verify correctness.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="auditsnapshotjava"><code>AuditSnapshot.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.memento;
+
+public class AuditSnapshot {
+
+    private final long lastEventSeq;
+    private final String stateJson;
+
+    public AuditSnapshot(long lastEventSeq, String stateJson) {
+        this.lastEventSeq = lastEventSeq;
+        this.stateJson = stateJson;
+    }
+
+    public long getLastEventSeq() {
+        return lastEventSeq;
+    }
+
+    public String getStateJson() {
+        return stateJson;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.memento;</code> — Declares that this compilation unit belongs to the <code>com.realusecase.patterns.memento</code> package; all three pattern classes share this package so they can reference each other without import statements.</li>
+<li><em>(blank line)</em> — Blank line for readability, separating the package declaration from the class declaration.</li>
+<li><code>public class AuditSnapshot {</code> — Declares a public class named <code>AuditSnapshot</code>; public so it can be instantiated by <code>Resource</code> which lives in the same package, and so <code>MementoDesignPattern</code> in the parent package can receive it as a return type. Opens the class body block.</li>
+<li><em>(blank line)</em> — Readability separator before the field declarations.</li>
+<li><code>private final long lastEventSeq;</code> — Declares a private, final <code>long</code> field to store the event-sequence counter at the moment the snapshot was taken. <code>private</code> ensures only this class's own methods can read the field directly (no external modification). <code>final</code> enforces immutability — once assigned in the constructor it can never change, making <code>AuditSnapshot</code> a trustworthy, unalterable record of past state.</li>
+<li><code>private final String stateJson;</code> — Declares a private, final <code>String</code> field to hold the serialized (here, comma-joined) state of the <code>Resource</code> at snapshot time. Named <code>stateJson</code> to suggest this could be a JSON blob in a real system where state is more complex. <code>final</code> again enforces that the snapshot is write-once.</li>
+<li><em>(blank line)</em> — Readability separator before the constructor.</li>
+<li><code>public AuditSnapshot(long lastEventSeq, String stateJson) {</code> — Declares the sole public constructor; it is the only way to set the two fields, because there are no setters. The parameters share names with the fields, so <code>this.</code> is required inside to disambiguate. Opens the constructor body block.</li>
+<li><code>this.lastEventSeq = lastEventSeq;</code> — Assigns the <code>lastEventSeq</code> parameter to the instance field of the same name. <code>this.</code> is required here because the local parameter shadows the field name.</li>
+<li><code>this.stateJson = stateJson;</code> — Assigns the <code>stateJson</code> parameter to the instance field of the same name. Same reason for <code>this.</code>.</li>
+<li><code>}</code> — Closes the constructor body block.</li>
+<li><em>(blank line)</em> — Readability separator before the first accessor.</li>
+<li><code>public long getLastEventSeq() {</code> — Declares a public getter that exposes <code>lastEventSeq</code> to outside callers. This is the only way a caretaker or originator can read the sequence number without breaking encapsulation. Opens the method body block.</li>
+<li><code>return lastEventSeq;</code> — Returns the value of the private field. The return type matches the field's <code>long</code> type.</li>
+<li><code>}</code> — Closes the <code>getLastEventSeq</code> method body block.</li>
+<li><em>(blank line)</em> — Readability separator between the two getters.</li>
+<li><code>public String getStateJson() {</code> — Declares a public getter for the serialized state string. Exposes the field value without allowing mutation. Opens the method body block.</li>
+<li><code>return stateJson;</code> — Returns the value of the private <code>stateJson</code> field. <code>Resource.restore</code> will call this to recover the state string.</li>
+<li><code>}</code> — Closes the <code>getStateJson</code> method body block.</li>
+<li><code>}</code> — Closes the <code>AuditSnapshot</code> class body block.</li>
+</ul>
+<hr />
+<h3 id="resourcejava"><code>Resource.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.memento;
+
+public class Resource {
+
+    private String state = &quot;&quot;;
+    private long seq = 0;
+
+    public void apply(String event) {
+        state = state.isEmpty() ? event : state + &quot;,&quot; + event;
+        seq++;
+    }
+
+    public AuditSnapshot createSnapshot() {
+        return new AuditSnapshot(seq, state);
+    }
+
+    public void restore(AuditSnapshot snapshot) {
+        this.state = snapshot.getStateJson();
+        this.seq = snapshot.getLastEventSeq();
+    }
+
+    public String getState() {
+        return state;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.memento;</code> — Places <code>Resource</code> in the same package as <code>AuditSnapshot</code> and <code>ReplayService</code>; they are co-located because they are tightly related pattern participants.</li>
+<li><em>(blank line)</em> — Readability separator.</li>
+<li><code>public class Resource {</code> — Declares the public originator class named <code>Resource</code>. In a real system this could be any domain entity — an order, a document, a workflow step. Opens the class body block.</li>
+<li><em>(blank line)</em> — Readability separator before field declarations.</li>
+<li><code>private String state = "";</code> — Declares the mutable state field, initialized to an empty string. Private because the Memento pattern requires that only the originator reads and writes its own internals. The empty-string default allows the first <code>apply</code> call to distinguish "no events yet" from "first event applied".</li>
+<li><code>private long seq = 0;</code> — Declares a monotonically increasing sequence counter, starting at zero. It mirrors the concept of an event-log offset in real event-sourced systems: every applied event advances the counter so that any snapshot knows exactly how far along the event log it represents.</li>
+<li><em>(blank line)</em> — Readability separator before method declarations.</li>
+<li><code>public void apply(String event) {</code> — Declares the mutation method. Callers pass a named event string (<code>"created"</code>, <code>"updated"</code>, etc.). This method is the only way state advances, so it is the single place where the sequence counter must be incremented. Opens the method body block.</li>
+<li><code>state = state.isEmpty() ? event : state + "," + event;</code> — Ternary expression that either sets <code>state</code> to the first event when it was empty, or appends <code>,</code> + the new event to the accumulated log. The comma delimiter makes the growing state easy to print and reason about. This models the reduction of an event stream into a readable aggregate state.</li>
+<li><code>seq++;</code> — Post-increments the sequence counter by one after each event is applied. This keeps <code>seq</code> equal to the count of events processed so far, which means it also serves as the inclusive upper bound of the event range captured in any subsequent snapshot.</li>
+<li><code>}</code> — Closes the <code>apply</code> method body block.</li>
+<li><em>(blank line)</em> — Readability separator.</li>
+<li><code>public AuditSnapshot createSnapshot() {</code> — Declares the snapshot-factory method — this is the originator's half of the Memento contract. It is public so the client code can request a snapshot at any time. Returns an <code>AuditSnapshot</code> (the memento type). Opens the method body block.</li>
+<li><code>return new AuditSnapshot(seq, state);</code> — Constructs and returns a fresh, immutable memento that captures the current <code>seq</code> and <code>state</code>. Because <code>String</code> is immutable in Java, passing <code>state</code> here creates an independent copy of the string value; the snapshot will not reflect future mutations.</li>
+<li><code>}</code> — Closes the <code>createSnapshot</code> method body block.</li>
+<li><em>(blank line)</em> — Readability separator.</li>
+<li><code>public void restore(AuditSnapshot snapshot) {</code> — Declares the restore method — the other half of the originator's Memento contract. It accepts a previously captured <code>AuditSnapshot</code> and overwrites the current live state with it. Opens the method body block.</li>
+<li><code>this.state = snapshot.getStateJson();</code> — Calls the memento's getter to read the saved state string and assigns it to the live <code>state</code> field. <code>this.</code> is optional here (no shadowing), but it makes it visually clear that a field is being overwritten. The originator uses the public getter rather than accessing the field directly, respecting the encapsulation boundary.</li>
+<li><code>this.seq = snapshot.getLastEventSeq();</code> — Similarly recovers the sequence counter from the snapshot. After restoration, <code>seq</code> correctly reflects the number of events that the restored state represents, not the higher value it had before the rollback.</li>
+<li><code>}</code> — Closes the <code>restore</code> method body block.</li>
+<li><em>(blank line)</em> — Readability separator.</li>
+<li><code>public String getState() {</code> — Declares a simple public accessor so external code (e.g., <code>main</code>) can observe the current state for printing or assertions without breaking encapsulation. Opens the method body block.</li>
+<li><code>return state;</code> — Returns the private <code>state</code> field value.</li>
+<li><code>}</code> — Closes the <code>getState</code> method body block.</li>
+<li><code>}</code> — Closes the <code>Resource</code> class body block.</li>
+</ul>
+<hr />
+<h3 id="replayservicejava"><code>ReplayService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.memento;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class ReplayService {
+
+    private final List&lt;AuditSnapshot&gt; snapshots = new ArrayList&lt;&gt;();
+
+    public void save(AuditSnapshot snapshot) {
+        snapshots.add(snapshot);
+    }
+
+    public AuditSnapshot latest() {
+        return snapshots.get(snapshots.size() - 1);
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.memento;</code> — Places <code>ReplayService</code> in the same package as the other two pattern participants, giving it direct access to <code>AuditSnapshot</code> without an import.</li>
+<li><em>(blank line)</em> — Readability separator.</li>
+<li><code>import java.util.ArrayList;</code> — Brings <code>ArrayList</code> into scope so it can be used as the concrete <code>List</code> implementation without a fully qualified name.</li>
+<li><code>import java.util.List;</code> — Brings the <code>List</code> interface into scope; the field is declared as the interface type (<code>List</code>) rather than <code>ArrayList</code> to program to an abstraction, making it easier to swap the backing implementation later.</li>
+<li><em>(blank line)</em> — Readability separator before the class declaration.</li>
+<li><code>public class ReplayService {</code> — Declares the public caretaker class. It is named <code>ReplayService</code> to evoke its production role: a service that manages snapshots for replay or rollback operations. Opens the class body block.</li>
+<li><em>(blank line)</em> — Readability separator before field declaration.</li>
+<li><code>private final List&lt;AuditSnapshot&gt; snapshots = new ArrayList&lt;&gt;();</code> — Declares and initializes the snapshot store as a private, final <code>ArrayList</code>. <code>private</code> ensures no external class can manipulate the list directly. <code>final</code> means the list reference itself can never be re-assigned (though elements can still be added). The list is ordered, so insertion order is preserved, which means <code>get(size-1)</code> always returns the most recently saved snapshot.</li>
+<li><em>(blank line)</em> — Readability separator before method declarations.</li>
+<li><code>public void save(AuditSnapshot snapshot) {</code> — Declares the method that the client calls to hand a snapshot to the caretaker for storage. The parameter type is <code>AuditSnapshot</code>; the caretaker does not look inside it. Opens the method body block.</li>
+<li><code>snapshots.add(snapshot);</code> — Appends the snapshot to the end of the list, preserving the chronological order of snapshots. <code>ArrayList.add</code> is amortized O(1).</li>
+<li><code>}</code> — Closes the <code>save</code> method body block.</li>
+<li><em>(blank line)</em> — Readability separator.</li>
+<li><code>public AuditSnapshot latest() {</code> — Declares the retrieval method that returns the most recently saved snapshot. The return type is <code>AuditSnapshot</code>. Opens the method body block.</li>
+<li><code>return snapshots.get(snapshots.size() - 1);</code> — Computes the index of the last element (<code>size - 1</code>) and returns it. This directly models the common use case: "give me the nearest checkpoint to roll back to." In a richer system this might accept a target sequence number and binary-search for the nearest snapshot at or before it.</li>
+<li><code>}</code> — Closes the <code>latest</code> method body block.</li>
+<li><code>}</code> — Closes the <code>ReplayService</code> class body block.</li>
+</ul>
+<hr />
+<h3 id="mementodesignpatternjava"><code>MementoDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.memento.ReplayService;
+import com.realusecase.patterns.memento.Resource;
+
+public class MementoDesignPattern {
+
+    public static void main(String[] args) {
+        Resource resource = new Resource();
+        ReplayService replayService = new ReplayService();
+
+        resource.apply(&quot;created&quot;);
+        resource.apply(&quot;updated&quot;);
+        replayService.save(resource.createSnapshot());
+
+        resource.apply(&quot;deleted&quot;);
+        System.out.println(&quot;current: &quot; + resource.getState());
+
+        resource.restore(replayService.latest());
+        System.out.println(&quot;restored: &quot; + resource.getState());
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — Places the entry-point class one package level above the pattern classes. This is intentional: <code>MementoDesignPattern</code> is the client/demo driver, not a core pattern participant, so it lives at the patterns root package rather than in the <code>memento</code> sub-package.</li>
+<li><em>(blank line)</em> — Readability separator.</li>
+<li><code>import com.realusecase.patterns.memento.ReplayService;</code> — Brings <code>ReplayService</code> into scope; needed because this class is in a different package (<code>com.realusecase.patterns</code>) than the memento sub-package.</li>
+<li><code>import com.realusecase.patterns.memento.Resource;</code> — Brings <code>Resource</code> into scope for the same reason. Note that <code>AuditSnapshot</code> does not need to be imported here because <code>main</code> never refers to that type by name — it flows through method calls without needing a declared variable of that type.</li>
+<li><em>(blank line)</em> — Readability separator before the class declaration.</li>
+<li><code>public class MementoDesignPattern {</code> — Declares the public driver class. Its name matches the file name, which is required by Java for public classes. Opens the class body block.</li>
+<li><em>(blank line)</em> — Readability separator before the <code>main</code> method.</li>
+<li><code>public static void main(String[] args) {</code> — Standard Java entry point signature. <code>public</code> so the JVM can call it from outside the class. <code>static</code> so it can be called without an instance of <code>MementoDesignPattern</code>. <code>void</code> because main returns no value. <code>String[] args</code> accepts command-line arguments (none used here). Opens the method body block.</li>
+<li><code>Resource resource = new Resource();</code> — Instantiates the originator. After this line <code>resource.state == ""</code> and <code>resource.seq == 0</code>. This is the entity whose lifecycle we will track.</li>
+<li><code>ReplayService replayService = new ReplayService();</code> — Instantiates the caretaker. Its <code>snapshots</code> list is empty. This object will store all snapshots taken during the demo.</li>
+<li><em>(blank line)</em> — Readability separator grouping the setup from the first operation block.</li>
+<li><code>resource.apply("created");</code> — Drives the first event. Inside <code>apply</code>, because <code>state</code> is empty, <code>state</code> becomes <code>"created"</code> and <code>seq</code> becomes <code>1</code>. This models a resource being created for the first time.</li>
+<li><code>resource.apply("updated");</code> — Drives the second event. Because <code>state</code> is non-empty, <code>state</code> becomes <code>"created,updated"</code> and <code>seq</code> becomes <code>2</code>. This models a subsequent update to the resource.</li>
+<li><code>replayService.save(resource.createSnapshot());</code> — Takes a point-in-time snapshot right after the <code>updated</code> event and hands it to the caretaker. <code>createSnapshot()</code> returns a new <code>AuditSnapshot(seq=2, stateJson="created,updated")</code>. <code>replayService.save</code> appends it to the internal list. This is the "checkpoint" that we will roll back to.</li>
+<li><em>(blank line)</em> — Readability separator grouping the checkpoint block from the destructive-operation block.</li>
+<li><code>resource.apply("deleted");</code> — Drives a third event, simulating a destructive operation. <code>state</code> becomes <code>"created,updated,deleted"</code> and <code>seq</code> becomes <code>3</code>. This is the state we will want to undo.</li>
+<li><code>System.out.println("current: " + resource.getState());</code> — Prints the live state to console so we can see the post-delete value before any rollback. <code>resource.getState()</code> returns <code>"created,updated,deleted"</code>. The string concatenation produces <code>"current: created,updated,deleted"</code>.</li>
+<li><em>(blank line)</em> — Readability separator before the rollback.</li>
+<li><code>resource.restore(replayService.latest());</code> — Performs the rollback. <code>replayService.latest()</code> returns the sole stored <code>AuditSnapshot(seq=2, stateJson="created,updated")</code>. <code>resource.restore(...)</code> calls that snapshot's getters: it sets <code>resource.state = "created,updated"</code> and <code>resource.seq = 2</code>. The <code>deleted</code> event is effectively undone.</li>
+<li><code>System.out.println("restored: " + resource.getState());</code> — Prints the post-restore state. <code>resource.getState()</code> now returns <code>"created,updated"</code>. The concatenation produces <code>"restored: created,updated"</code>, confirming the rollback succeeded.</li>
+<li><code>}</code> — Closes the <code>main</code> method body block.</li>
+<li><code>}</code> — Closes the <code>MementoDesignPattern</code> class body block.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why the Memento pattern was chosen</strong></p>
+<p>The scenario involves rolling back a mutable object to a past state. A naive approach would expose getter/setter pairs for every field and let the caller save copies externally — but that violates encapsulation: every caller would need to know the internal structure of <code>Resource</code>. The Memento pattern instead lets <code>Resource</code> package its own state into a sealed object; callers store and return that object without ever needing to understand what is inside it. This is the canonical solution for undo, checkpointing, and snapshot/restore workflows.</p>
+<p><strong>Why <code>AuditSnapshot</code> has no setters</strong></p>
+<p>Immutability is load-bearing here: if the caretaker could modify a snapshot, the stored rollback point could be corrupted. Making all fields <code>final</code> with no setters means the moment a snapshot is created it is frozen — exactly the semantics of a reliable checkpoint.</p>
+<p><strong>Why <code>seq</code> is stored alongside <code>stateJson</code> in the snapshot</strong></p>
+<p>In a real event-sourced system you need to know where in the event log a snapshot corresponds to, so you can replay only the events that came after it. Even in this simplified demo, restoring <code>seq</code> alongside <code>state</code> keeps the originator self-consistent: after a restore, <code>seq</code> reflects the true number of events the current state represents, not a stale higher value.</p>
+<p><strong>Why <code>ReplayService</code> uses a <code>List</code> rather than a single field</strong></p>
+<p>A list naturally models a history of checkpoints. This allows more sophisticated caretaker behavior in the future: rolling back to a specific prior version, scanning for the latest snapshot before a given sequence number, or pruning old snapshots. The current <code>latest()</code> method is the simplest useful retrieval strategy.</p>
+<p><strong>Why the entry-point class sits in the parent package</strong></p>
+<p>The three pattern classes (<code>Resource</code>, <code>AuditSnapshot</code>, <code>ReplayService</code>) form a cohesive unit and belong together in the <code>memento</code> sub-package. The demo driver (<code>MementoDesignPattern</code>) is not a pattern participant — it is client code — so it lives outside that sub-package. This mirrors real project layouts where domain classes live in feature packages and bootstrap/demo code lives at the application root.</p>
+<p><strong>Trade-offs</strong></p>
+<table>
+<thead>
+<tr>
+<th>Benefit</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Originator state stays encapsulated</td>
+<td>Every snapshot is a full copy of state — expensive for large objects</td>
+</tr>
+<tr>
+<td>Rollback is a single method call</td>
+<td>Deep object graphs require careful deep-copying inside <code>createSnapshot</code></td>
+</tr>
+<tr>
+<td>Caretaker is extremely simple</td>
+<td>Caretaker has no memory limit; unlimited snapshots can accumulate</td>
+</tr>
+<tr>
+<td>Immutable snapshots are thread-safe to pass around</td>
+<td>Immutability means you cannot incrementally patch a snapshot</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when <code>main()</code> runs)</h2>
+<ol>
+<li><code>Resource</code> is constructed. Internal state: <code>state=""</code>, <code>seq=0</code>.</li>
+<li><code>ReplayService</code> is constructed. Internal state: <code>snapshots=[]</code> (empty list).</li>
+<li><code>resource.apply("created")</code> is called. <code>state.isEmpty()</code> is <code>true</code>, so <code>state = "created"</code>. Then <code>seq++</code> makes <code>seq=1</code>.</li>
+<li><code>resource.apply("updated")</code> is called. <code>state</code> is <code>"created"</code> (not empty), so <code>state = "created" + "," + "updated" = "created,updated"</code>. Then <code>seq++</code> makes <code>seq=2</code>.</li>
+<li><code>resource.createSnapshot()</code> is called. Returns <code>new AuditSnapshot(2, "created,updated")</code>. That object is immediately passed to <code>replayService.save(...)</code>, which appends it to <code>snapshots</code>. List now has one element.</li>
+<li><code>resource.apply("deleted")</code> is called. <code>state = "created,updated,deleted"</code>, <code>seq=3</code>.</li>
+<li><code>System.out.println("current: " + resource.getState())</code> evaluates <code>resource.getState()</code> which returns <code>"created,updated,deleted"</code>. Console output: <code>current: created,updated,deleted</code>.</li>
+<li><code>replayService.latest()</code> is called. <code>snapshots.size()-1 = 0</code>, so it returns <code>snapshots.get(0)</code> which is <code>AuditSnapshot(seq=2, stateJson="created,updated")</code>.</li>
+<li><code>resource.restore(snapshot)</code> is called with that object. <code>this.state = snapshot.getStateJson()</code> sets <code>state = "created,updated"</code>. <code>this.seq = snapshot.getLastEventSeq()</code> sets <code>seq = 2</code>.</li>
+<li><code>System.out.println("restored: " + resource.getState())</code> evaluates <code>resource.getState()</code> which now returns <code>"created,updated"</code>. Console output: <code>restored: created,updated</code>.</li>
+<li><code>main</code> returns; JVM exits.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>current: created,updated,deleted
+restored: created,updated
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># from the module root
+mvn -o clean package -f pom.xml
+
+java -cp target/classes com.realusecase.patterns.MementoDesignPattern
+</code></pre>
+<p>If building from the parent aggregator:</p>
+<pre><code class="language-bash">cd /home/gaian/Videos/Design-Pattern-RealUseCase/RealUseCase_Behavioral/RealUseCase_Memento_Design_Pattern
+mvn -o clean package
+java -cp target/classes com.realusecase.patterns.MementoDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ul>
+<li><strong>Text editor undo/redo</strong> — Each keystroke or save point creates a memento; Ctrl-Z pops the caretaker's stack and restores the editor document.</li>
+<li><strong>Database transaction savepoints</strong> — A <code>SAVEPOINT</code> captures database state; <code>ROLLBACK TO SAVEPOINT</code> is a restore call. The transaction manager is the caretaker.</li>
+<li><strong>Game save states</strong> — A game engine snapshots the player's position, inventory, and health at each checkpoint. Loading a save is <code>restore(caretaker.get(saveSlot))</code>.</li>
+<li><strong>Workflow / saga rollback</strong> — A distributed saga coordinator snapshots each step's output; if a downstream step fails, it rolls compensating transactions back to the last known good snapshot.</li>
+<li><strong>Configuration change management</strong> — Infrastructure-as-code tools take a state snapshot before applying changes; a failed apply triggers <code>restore(previousSnapshot)</code>.</li>
+<li><strong>UI wizard / multi-step forms</strong> — Each step saves a memento of form state; clicking "Back" restores the previous step's values without re-fetching from the server.</li>
+<li><strong>Compiler intermediate representations</strong> — A compiler optimization pass snapshots the IR before a transformation; if the pass makes things worse it can revert without re-parsing source.</li>
+</ul>
+</body>
+</html>

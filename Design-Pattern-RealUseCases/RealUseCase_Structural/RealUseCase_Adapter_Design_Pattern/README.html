@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Adapter Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="adapter-design-pattern-structural">Adapter Design Pattern (Structural)</h1>
+<p>A structural design pattern that translates an incompatible interface into one the client expects, enabling collaboration between classes that could not work together otherwise.</p>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>The client owns an abstraction (<code>IDbSubstrateTarget</code>) that expresses <em>what</em> it needs in declarative terms. A third-party or legacy component (<code>IDbSubstrateAdaptee</code>) delivers the same capability in a completely different, engine-native vocabulary. The Adapter sits between them — it implements the interface the client speaks while internally delegating to the interface the third-party component speaks, so neither side needs to change.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>In a data-platform query engine, the planning layer must produce an execution plan for creating a data model in any underlying database (MongoDB, Cassandra, Postgres, …). Each database engine exposes its own native DDL commands (<code>db.createCollection(...)</code>, <code>CREATE TABLE</code>, <code>CREATE COLUMNFAMILY</code>, …). Rather than polluting the planner with engine-specific logic, each engine gets an <strong>adaptee</strong> that knows its own commands. A single <strong>adapter</strong> class converts whatever the adaptee produces into the uniform <code>plan(...)</code> string the planner records and audits. Adding a new engine means writing one new adaptee — the planner and the adapter contract never change.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Who plays it</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Target</td>
+<td><code>IDbSubstrateTarget</code></td>
+<td>The interface the client codes against</td>
+</tr>
+<tr>
+<td>Adapter</td>
+<td><code>DeclarativeDbSubstrateAdapter</code></td>
+<td>Implements Target; internally calls the Adaptee</td>
+</tr>
+<tr>
+<td>Adaptee interface</td>
+<td><code>IDbSubstrateAdaptee</code></td>
+<td>The incompatible interface the legacy/3rd-party component exposes</td>
+</tr>
+<tr>
+<td>Concrete Adaptee</td>
+<td><code>MongoSubstrateAdaptee</code></td>
+<td>Actual MongoDB-specific implementation</td>
+</tr>
+<tr>
+<td>Value object</td>
+<td><code>EngineStatement</code></td>
+<td>Carries a native engine command across the Adaptee boundary</td>
+</tr>
+<tr>
+<td>Client</td>
+<td><code>AdapterDesignPattern</code> (main)</td>
+<td>Uses only Target; never touches Adaptee directly</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code> Client
+ AdapterDesignPattern
+        |
+        | uses
+        v
+&lt;&lt;interface&gt;&gt;
+IDbSubstrateTarget
++plan(modelId:String): String
+        ^
+        | implements
+        |
+DeclarativeDbSubstrateAdapter          &lt;&lt;interface&gt;&gt;
+-adaptee: IDbSubstrateAdaptee  ------&gt; IDbSubstrateAdaptee
++DeclarativeDbSubstrateAdapter(        +substrate(): String
+     adaptee: IDbSubstrateAdaptee)     +nativeStatements(name:String):
++plan(modelId:String): String               List&lt;EngineStatement&gt;
+                                               ^
+                                               | implements
+                                               |
+                                       MongoSubstrateAdaptee
+                                       +substrate(): String
+                                       +nativeStatements(name:String):
+                                            List&lt;EngineStatement&gt;
+
+                                       EngineStatement
+                                       -objectName: String
+                                       -command: String
+                                       +getObjectName(): String
+                                       +getCommand(): String
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>IDbSubstrateTarget</code></strong> — Target interface; declares the single method <code>plan(String modelId)</code> that the client depends on.</li>
+<li><strong><code>IDbSubstrateAdaptee</code></strong> — Adaptee interface; declares the engine-native API (<code>substrate()</code> + <code>nativeStatements()</code>). The client never sees this.</li>
+<li><strong><code>EngineStatement</code></strong> — Immutable value object that carries one engine-specific DDL command across the Adaptee boundary. It is the "native vocabulary unit."</li>
+<li><strong><code>MongoSubstrateAdaptee</code></strong> — Concrete adaptee for MongoDB; knows how to produce MongoDB DDL commands and identify itself as <code>"MONGODB"</code>.</li>
+<li><strong><code>DeclarativeDbSubstrateAdapter</code></strong> — The adapter; bridges Target and Adaptee by translating <code>nativeStatements()</code> output into a <code>plan(...)</code> string.</li>
+<li><strong><code>AdapterDesignPattern</code></strong> — Entry point / client; wires the pieces together and calls only the Target interface.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<hr />
+<h3 id="enginestatementjava"><code>EngineStatement.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.adapter.adaptee;
+
+public class EngineStatement {
+
+    private final String objectName;
+    private final String command;
+
+    public EngineStatement(String objectName, String command) {
+        this.objectName = objectName;
+        this.command = command;
+    }
+
+    public String getObjectName() {
+        return objectName;
+    }
+
+    public String getCommand() {
+        return command;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.adapter.adaptee;</code> — Declares this class belongs to the <code>adaptee</code> sub-package, keeping adaptee-side classes isolated from the target and adapter sides. This enforces package-level visibility boundaries.</li>
+<li><em>(blank line)</em> — Visual separator between the package declaration and the class body; standard Java style.</li>
+<li><code>public class EngineStatement {</code> — Opens the class. It is <code>public</code> so both the adaptee and the adapter can use it. It is a plain class (not an interface) because it carries data, not a contract.</li>
+<li><em>(blank line)</em> — Separates the class opening brace from the field declarations.</li>
+<li><code>private final String objectName;</code> — Declares an immutable field that stores the name of the database object the statement targets (e.g., a collection name). <code>private</code> prevents external mutation; <code>final</code> makes the object effectively immutable after construction, which is safe to pass across API boundaries.</li>
+<li><code>private final String command;</code> — Declares an immutable field that stores the actual engine-specific DDL command string (e.g., <code>db.createCollection("customers")</code>). Same immutability rationale as <code>objectName</code>.</li>
+<li><em>(blank line)</em> — Separates field declarations from the constructor.</li>
+<li><code>public EngineStatement(String objectName, String command) {</code> — Opens the only constructor. It is <code>public</code> so both <code>MongoSubstrateAdaptee</code> and any future adaptee can instantiate it. Accepting both fields up front enforces that no <code>EngineStatement</code> can exist in a partially-initialised state.</li>
+<li><code>this.objectName = objectName;</code> — Assigns the constructor parameter <code>objectName</code> to the same-named field. <code>this.</code> disambiguates the field from the parameter. This is the only place <code>objectName</code> is ever written.</li>
+<li><code>this.command = command;</code> — Assigns the constructor parameter <code>command</code> to the field. Same disambiguation and write-once rationale.</li>
+<li><code>}</code> — Closes the constructor body.</li>
+<li><em>(blank line)</em> — Separates the constructor from the accessor methods.</li>
+<li><code>public String getObjectName() {</code> — Opens a read-only accessor for <code>objectName</code>. It is <code>public</code> because callers outside this package (specifically the adapter) may need to identify which object a statement targets. No setter exists by design — immutability is deliberate.</li>
+<li><code>return objectName;</code> — Returns the stored object name. There is no defensive copy because <code>String</code> is itself immutable in Java.</li>
+<li><code>}</code> — Closes the <code>getObjectName</code> method body.</li>
+<li><em>(blank line)</em> — Separates the two accessors.</li>
+<li><code>public String getCommand() {</code> — Opens a read-only accessor for <code>command</code>. The adapter calls this to extract the engine-specific DDL string so it can embed it in the declarative plan.</li>
+<li><code>return command;</code> — Returns the stored command string. Again, no defensive copy is needed because <code>String</code> is immutable.</li>
+<li><code>}</code> — Closes the <code>getCommand</code> method body.</li>
+<li><code>}</code> — Closes the <code>EngineStatement</code> class body.</li>
+</ul>
+<hr />
+<h3 id="idbsubstrateadapteejava"><code>IDbSubstrateAdaptee.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.adapter.adaptee;
+
+import java.util.List;
+
+public interface IDbSubstrateAdaptee {
+
+    String substrate();
+
+    List&lt;EngineStatement&gt; nativeStatements(String name);
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.adapter.adaptee;</code> — Declares this interface lives in the <code>adaptee</code> sub-package. Placing the adaptee-side contract here means the target side (<code>IDbSubstrateTarget</code>) and the adapter can choose their dependencies precisely.</li>
+<li><em>(blank line)</em> — Separator after package declaration.</li>
+<li><code>import java.util.List;</code> — Brings <code>java.util.List</code> into scope so the method signature can use <code>List&lt;EngineStatement&gt;</code> without the full qualified name. This is required because <code>List</code> is not in <code>java.lang</code>.</li>
+<li><em>(blank line)</em> — Separator after the import block.</li>
+<li><code>public interface IDbSubstrateAdaptee {</code> — Declares this as an interface (not a class) because it defines the contract that <em>any</em> database engine must satisfy. <code>public</code> means it is visible to the adapter package. Coding to an interface here means the adapter never needs to change when a new engine is added.</li>
+<li><em>(blank line)</em> — Separates the interface opening from the method signatures.</li>
+<li><code>String substrate();</code> — Declares an abstract method that returns a human-readable identifier for the database engine (e.g., <code>"MONGODB"</code>). The adapter uses this to prefix each command in the plan string, making the plan self-describing and engine-attributed.</li>
+<li><em>(blank line)</em> — Separates the two method declarations for readability.</li>
+<li><code>List&lt;EngineStatement&gt; nativeStatements(String name);</code> — Declares an abstract method that, given the name of a data model, returns the ordered list of engine-native DDL statements needed to materialise it. Returning a <code>List</code> preserves ordering (DDL often has sequencing constraints). The return type is the adaptee-side <code>EngineStatement</code>, not a plain <code>String</code>, because the adapter may need to inspect individual fields (e.g., <code>getCommand()</code>) rather than a pre-formatted blob.</li>
+<li><code>}</code> — Closes the <code>IDbSubstrateAdaptee</code> interface body.</li>
+</ul>
+<hr />
+<h3 id="mongosubstrateadapteejava"><code>MongoSubstrateAdaptee.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.adapter.adaptee;
+
+import java.util.Arrays;
+import java.util.List;
+
+public class MongoSubstrateAdaptee implements IDbSubstrateAdaptee {
+
+    @Override
+    public String substrate() {
+        return &quot;MONGODB&quot;;
+    }
+
+    @Override
+    public List&lt;EngineStatement&gt; nativeStatements(String name) {
+        return Arrays.asList(new EngineStatement(name, &quot;db.createCollection(\&quot;&quot; + name + &quot;\&quot;)&quot;));
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.adapter.adaptee;</code> — Places this class in the <code>adaptee</code> sub-package alongside the interface it implements, keeping all MongoDB-specific code in one package.</li>
+<li><em>(blank line)</em> — Separator after the package declaration.</li>
+<li><code>import java.util.Arrays;</code> — Brings <code>java.util.Arrays</code> into scope so <code>Arrays.asList(...)</code> can be used as a concise way to construct a fixed-size <code>List</code> from one or more elements without explicit <code>new ArrayList</code>.</li>
+<li><code>import java.util.List;</code> — Brings <code>java.util.List</code> into scope to satisfy the return-type declaration in the overridden method.</li>
+<li><em>(blank line)</em> — Separator after the import block.</li>
+<li><code>public class MongoSubstrateAdaptee implements IDbSubstrateAdaptee {</code> — Opens the class and declares it fulfils the <code>IDbSubstrateAdaptee</code> contract. <code>implements IDbSubstrateAdaptee</code> is the compiler-enforced promise that both <code>substrate()</code> and <code>nativeStatements()</code> must be provided. <code>public</code> lets the client package (<code>com.realusecase.patterns</code>) instantiate it in <code>main()</code>.</li>
+<li><em>(blank line)</em> — Separates the class signature from the first method.</li>
+<li><code>@Override</code> — Annotation telling the compiler that the following method is intended to override a method from the interface. The compiler will produce an error if no such method exists in the interface, guarding against typos or stale overrides.</li>
+<li><code>public String substrate() {</code> — Opens the implementation of <code>substrate()</code>. <code>public</code> is required because it overrides a <code>public</code> interface method; narrowing visibility is forbidden in Java.</li>
+<li><code>return "MONGODB";</code> — Returns the constant string <code>"MONGODB"</code> identifying this adaptee as a MongoDB engine. The adapter will prefix every command with this string in the plan output, making plans readable across heterogeneous engines.</li>
+<li><code>}</code> — Closes the <code>substrate()</code> method body.</li>
+<li><em>(blank line)</em> — Separates the two overridden methods.</li>
+<li><code>@Override</code> — Same role as before: guards that <code>nativeStatements</code> exactly matches the interface signature.</li>
+<li><code>public List&lt;EngineStatement&gt; nativeStatements(String name) {</code> — Opens the implementation of <code>nativeStatements()</code>. The parameter <code>name</code> is the data-model identifier passed in from the adapter (which got it from the client).</li>
+<li><code>return Arrays.asList(new EngineStatement(name, "db.createCollection(\"" + name + "\")"));</code> — This single statement does several things:</li>
+<li><code>new EngineStatement(name, ...)</code> — constructs an <code>EngineStatement</code> whose <code>objectName</code> is <code>name</code> (e.g., <code>"customers"</code>) and whose <code>command</code> is the MongoDB shell expression for creating a collection.</li>
+<li><code>"db.createCollection(\"" + name + "\")"</code> — builds the MongoDB-specific DDL string. The escaped <code>\"</code> characters embed literal double-quote characters into the string so the output looks like <code>db.createCollection("customers")</code>, which is syntactically valid in the MongoDB shell. <code>name</code> is interpolated at runtime so the same adaptee works for any collection name.</li>
+<li><code>Arrays.asList(...)</code> — wraps the single <code>EngineStatement</code> in a <code>List</code>. The method contract returns <code>List&lt;EngineStatement&gt;</code> to support engines that might require multiple statements per model; MongoDB's case here happens to need only one.</li>
+<li><code>}</code> — Closes the <code>nativeStatements()</code> method body.</li>
+<li><code>}</code> — Closes the <code>MongoSubstrateAdaptee</code> class body.</li>
+</ul>
+<hr />
+<h3 id="idbsubstratetargetjava"><code>IDbSubstrateTarget.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.adapter;
+
+public interface IDbSubstrateTarget {
+
+    String plan(String modelId);
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.adapter;</code> — Places this interface in the <code>adapter</code> package, one level above the <code>adaptee</code> sub-package. This expresses the layering: the target and the adapter live at the same level; the adaptee is a detail beneath them.</li>
+<li><em>(blank line)</em> — Separator after the package declaration.</li>
+<li><code>public interface IDbSubstrateTarget {</code> — Declares the contract the client depends on. Using an <code>interface</code> rather than an abstract class keeps the target purely declarative (no implementation state bleeds in), and allows the adapter to also inherit from some other class if needed.</li>
+<li><em>(blank line)</em> — Separates the interface header from its method signature.</li>
+<li><code>String plan(String modelId);</code> — The single abstract method the client calls. <code>modelId</code> identifies the logical data model to plan (e.g., a table or collection name). The return type is <code>String</code> because the plan output is a human-readable or log-recordable execution description. Keeping this interface minimal (one method) honours the Interface Segregation Principle and makes adapters cheap to implement.</li>
+<li><code>}</code> — Closes the <code>IDbSubstrateTarget</code> interface body.</li>
+</ul>
+<hr />
+<h3 id="declarativedbsubstrateadapterjava"><code>DeclarativeDbSubstrateAdapter.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.adapter;
+
+import java.util.ArrayList;
+import java.util.List;
+import com.realusecase.patterns.adapter.adaptee.EngineStatement;
+import com.realusecase.patterns.adapter.adaptee.IDbSubstrateAdaptee;
+
+public class DeclarativeDbSubstrateAdapter implements IDbSubstrateTarget {
+
+    private final IDbSubstrateAdaptee adaptee;
+
+    public DeclarativeDbSubstrateAdapter(IDbSubstrateAdaptee adaptee) {
+        this.adaptee = adaptee;
+    }
+
+    @Override
+    public String plan(String modelId) {
+        List&lt;String&gt; artifacts = new ArrayList&lt;&gt;();
+        for (EngineStatement statement : adaptee.nativeStatements(modelId)) {
+            artifacts.add(adaptee.substrate() + &quot;:&quot; + statement.getCommand());
+        }
+        return &quot;plan(&quot; + artifacts + &quot;)&quot;;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.adapter;</code> — Places the adapter in the <code>adapter</code> package alongside <code>IDbSubstrateTarget</code>. The adapter bridges the <code>adapter</code> package (target side) and the <code>adaptee</code> sub-package (adaptee side).</li>
+<li><em>(blank line)</em> — Separator after the package declaration.</li>
+<li><code>import java.util.ArrayList;</code> — Brings <code>ArrayList</code> into scope. The adapter will accumulate translated command strings into an <code>ArrayList</code> before formatting the final plan string.</li>
+<li><code>import java.util.List;</code> — Brings <code>List</code> into scope for the local variable declaration inside <code>plan()</code>.</li>
+<li><code>import com.realusecase.patterns.adapter.adaptee.EngineStatement;</code> — Brings <code>EngineStatement</code> from the <code>adaptee</code> sub-package into scope. The adapter must iterate over <code>EngineStatement</code> objects returned by the adaptee and call <code>getCommand()</code> on each. This cross-package import is the only point where the adapter is coupled to the adaptee's value object.</li>
+<li><code>import com.realusecase.patterns.adapter.adaptee.IDbSubstrateAdaptee;</code> — Brings the adaptee interface into scope. The adapter holds a reference to this interface, not to any concrete implementation, which preserves the Open/Closed Principle — the same adapter works for any future engine without modification.</li>
+<li><em>(blank line)</em> — Separator after the import block.</li>
+<li><code>public class DeclarativeDbSubstrateAdapter implements IDbSubstrateTarget {</code> — Declares this class as the Adapter. <code>implements IDbSubstrateTarget</code> is the structural promise to the client: this class can be used wherever <code>IDbSubstrateTarget</code> is expected. <code>public</code> lets the client in <code>com.realusecase.patterns</code> instantiate it.</li>
+<li><em>(blank line)</em> — Separates the class header from the field.</li>
+<li><code>private final IDbSubstrateAdaptee adaptee;</code> — Declares an immutable reference to the adaptee. <code>private</code> means no caller can bypass the adapter and reach the adaptee directly. <code>final</code> prevents the field from being accidentally reassigned after construction. Typing it as <code>IDbSubstrateAdaptee</code> (interface) rather than <code>MongoSubstrateAdaptee</code> (concrete) is the Object Adapter's key design choice: the adapter is reusable for any engine without subclassing.</li>
+<li><em>(blank line)</em> — Separates the field from the constructor.</li>
+<li><code>public DeclarativeDbSubstrateAdapter(IDbSubstrateAdaptee adaptee) {</code> — Opens the constructor that receives the adaptee via dependency injection. Injection (rather than <code>new</code> inside the constructor) means the caller controls which concrete engine is used; this enables unit-testing the adapter with a mock adaptee.</li>
+<li><code>this.adaptee = adaptee;</code> — Assigns the injected adaptee to the field. <code>this.</code> disambiguates the field from the parameter. This is the only write to the field.</li>
+<li><code>}</code> — Closes the constructor body.</li>
+<li><em>(blank line)</em> — Separates the constructor from the overridden method.</li>
+<li><code>@Override</code> — Signals to the compiler that the following method implements <code>plan(String)</code> from <code>IDbSubstrateTarget</code>. Guards against signature drift.</li>
+<li><code>public String plan(String modelId) {</code> — Opens the one method of the Target interface. This is where the translation happens. <code>modelId</code> is the name of the data model the client wants a plan for.</li>
+<li><code>List&lt;String&gt; artifacts = new ArrayList&lt;&gt;();</code> — Creates a mutable list to collect the translated (engine-prefixed) command strings. One entry will be added per <code>EngineStatement</code> returned by the adaptee, making the code naturally handle engines that emit multiple DDL statements per model. Starting with an empty <code>ArrayList</code> (rather than a fixed-size list) handles the variable-length case safely.</li>
+<li><code>for (EngineStatement statement : adaptee.nativeStatements(modelId)) {</code> — Calls <code>adaptee.nativeStatements(modelId)</code> to retrieve the ordered list of engine-native statements for the requested model. The enhanced <code>for</code> loop iterates over each returned <code>EngineStatement</code> in order. This is where the "translation" occurs: the adapter drives the adaptee with the client's model ID.</li>
+<li><code>artifacts.add(adaptee.substrate() + ":" + statement.getCommand());</code> — For each engine statement, constructs a prefixed command string and appends it to <code>artifacts</code>. Breaking this down:</li>
+<li><code>adaptee.substrate()</code> — calls back into the adaptee to get the engine name (e.g., <code>"MONGODB"</code>).</li>
+<li><code>":"</code> — a literal colon delimiter that visually separates the engine name from the command, creating a readable <code>"ENGINE:command"</code> notation in the plan.</li>
+<li><code>statement.getCommand()</code> — retrieves the engine-specific DDL command from the value object (e.g., <code>db.createCollection("customers")</code>).</li>
+<li>The concatenation assembles <code>"MONGODB:db.createCollection(\"customers\")"</code> and adds it to the list.</li>
+<li><code>}</code> — Closes the enhanced-for loop body.</li>
+<li><code>return "plan(" + artifacts + ")";</code> — Returns the final plan string. Java's <code>List.toString()</code> is invoked implicitly when <code>artifacts</code> is concatenated with a <code>String</code>; it produces <code>[element1, element2, ...]</code>. Wrapping the list representation in <code>plan(...)</code> is the declarative label the planning layer uses to identify this string as an execution plan. For the one-element MongoDB case the result is <code>plan([MONGODB:db.createCollection("customers")])</code>.</li>
+<li><code>}</code> — Closes the <code>plan</code> method body.</li>
+<li><code>}</code> — Closes the <code>DeclarativeDbSubstrateAdapter</code> class body.</li>
+</ul>
+<hr />
+<h3 id="adapterdesignpatternjava"><code>AdapterDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.adapter.DeclarativeDbSubstrateAdapter;
+import com.realusecase.patterns.adapter.IDbSubstrateTarget;
+import com.realusecase.patterns.adapter.adaptee.MongoSubstrateAdaptee;
+
+public class AdapterDesignPattern {
+
+    public static void main(String[] args) {
+        IDbSubstrateTarget target = new DeclarativeDbSubstrateAdapter(new MongoSubstrateAdaptee());
+        System.out.println(target.plan(&quot;customers&quot;));
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — Declares this class in the root <code>patterns</code> package. As the entry point, it sits above both the <code>adapter</code> and <code>adaptee</code> packages, reflecting its role as the top-level client.</li>
+<li><em>(blank line)</em> — Separator after the package declaration.</li>
+<li><code>import com.realusecase.patterns.adapter.DeclarativeDbSubstrateAdapter;</code> — Brings the Adapter class into scope so it can be instantiated. This is the one place in the whole codebase where the concrete adapter class is named explicitly; everywhere else the variable type is the interface.</li>
+<li><code>import com.realusecase.patterns.adapter.IDbSubstrateTarget;</code> — Brings the Target interface into scope so the local variable can be declared with the interface type. This is intentional: the client binds its variable to the interface, not the implementation.</li>
+<li><code>import com.realusecase.patterns.adapter.adaptee.MongoSubstrateAdaptee;</code> — Brings the concrete adaptee into scope so it can be instantiated and injected. In production this would typically be injected by a factory or DI container; here it is done inline for clarity.</li>
+<li><em>(blank line)</em> — Separator after the import block.</li>
+<li><code>public class AdapterDesignPattern {</code> — Opens the driver class. <code>public</code> is required so the JVM can load it. There are no fields; the class exists only to contain <code>main()</code>.</li>
+<li><em>(blank line)</em> — Separates the class header from the method.</li>
+<li><code>public static void main(String[] args) {</code> — Standard Java entry point. <code>public</code> and <code>static</code> are required by the JVM launcher. <code>void</code> because the JVM ignores any return value from <code>main</code>. <code>String[] args</code> receives command-line arguments, which this demo does not use.</li>
+<li><code>IDbSubstrateTarget target = new DeclarativeDbSubstrateAdapter(new MongoSubstrateAdaptee());</code> — This single statement wires the entire pattern together:</li>
+<li><code>new MongoSubstrateAdaptee()</code> — creates the concrete adaptee (MongoDB engine) using its default no-argument constructor.</li>
+<li><code>new DeclarativeDbSubstrateAdapter(...)</code> — creates the adapter, injecting the just-constructed adaptee into it. From this point the adaptee is wrapped inside the adapter and inaccessible externally.</li>
+<li><code>IDbSubstrateTarget target = ...</code> — assigns the adapter to a variable typed as the Target interface. The rest of <code>main()</code> interacts only through <code>IDbSubstrateTarget</code>, demonstrating that the client is completely decoupled from both the adapter implementation and the adaptee.</li>
+<li><code>System.out.println(target.plan("customers"));</code> — Calls <code>plan("customers")</code> on the target interface reference. The JVM dispatches polymorphically to <code>DeclarativeDbSubstrateAdapter.plan("customers")</code>. The returned <code>String</code> is passed directly to <code>System.out.println</code>, which prints it followed by a newline.</li>
+<li><code>}</code> — Closes the <code>main</code> method body.</li>
+<li><code>}</code> — Closes the <code>AdapterDesignPattern</code> class body.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why the Adapter pattern at all?</strong><br />
+The planning layer must be engine-agnostic. If the planner called MongoDB's API directly, every new engine (Cassandra, Postgres, DynamoDB) would require a branch inside the planner. Instead, each engine gets its own thin adaptee, and the adapter translates uniformly. The planner never changes.</p>
+<p><strong>Why <code>IDbSubstrateAdaptee</code> is an interface, not an abstract class</strong><br />
+Different database engines share no implementation — there is no meaningful common logic to extract into a base class. An interface enforces the contract without dictating implementation ancestry, leaving engine classes free to extend whatever they need to.</p>
+<p><strong>Why <code>EngineStatement</code> is an immutable value object</strong><br />
+The adaptee produces statements; the adapter consumes them. Passing mutable objects across this boundary would risk subtle bugs if the adapter or any intermediate code mutated state mid-iteration. Immutability makes the handoff safe.</p>
+<p><strong>Why the adapter uses composition (Object Adapter), not inheritance (Class Adapter)</strong><br />
+Composition (<code>private final IDbSubstrateAdaptee adaptee</code>) means one adapter instance can work with any adaptee implementation at runtime. A class adapter (that <code>extends MongoSubstrateAdaptee</code>) would be permanently bound to MongoDB and could not be tested in isolation. Composition is the Java-idiomatic form.</p>
+<p><strong>Why <code>IDbSubstrateTarget</code> has only one method</strong><br />
+Minimal interfaces have minimal coupling. Any class (mock, proxy, caching wrapper) that wants to satisfy the client's expectation only needs to implement a single method, lowering the barrier for future implementations.</p>
+<p><strong>Trade-offs</strong></p>
+<table>
+<thead>
+<tr>
+<th>Gain</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Client and adaptee are fully decoupled</td>
+<td>One extra class (the adapter) per adaptee</td>
+</tr>
+<tr>
+<td>Adding a new engine requires zero changes to existing code</td>
+<td>The adapter must import <code>EngineStatement</code>, creating a compile-time dependency on the adaptee package</td>
+</tr>
+<tr>
+<td>The adapter is unit-testable with a mock adaptee</td>
+<td>The two-interface design may feel like over-engineering for a trivial demo</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when <code>main()</code> runs)</h2>
+<ol>
+<li>JVM calls <code>AdapterDesignPattern.main(new String[0])</code>.</li>
+<li><code>new MongoSubstrateAdaptee()</code> executes. The JVM allocates an instance; the default constructor runs with no side effects. Call this object <strong>M</strong>.</li>
+<li><code>new DeclarativeDbSubstrateAdapter(M)</code> executes. The constructor assigns <code>this.adaptee = M</code>. Call this object <strong>A</strong>.</li>
+<li><code>target</code> (type <code>IDbSubstrateTarget</code>) is assigned reference <strong>A</strong>.</li>
+<li><code>target.plan("customers")</code> dispatches polymorphically to <code>DeclarativeDbSubstrateAdapter.plan("customers")</code>.</li>
+<li>Inside <code>plan("customers")</code>:<br />
+   a. <code>artifacts = new ArrayList&lt;&gt;()</code> — empty list created.<br />
+   b. <code>adaptee.nativeStatements("customers")</code> dispatches to <code>MongoSubstrateAdaptee.nativeStatements("customers")</code>.<br />
+   c. Inside <code>nativeStatements("customers")</code>:<ul>
+<li><code>new EngineStatement("customers", "db.createCollection(\"customers\")")</code> is constructed. The <code>objectName</code> field = <code>"customers"</code>, the <code>command</code> field = <code>db.createCollection("customers")</code>.</li>
+<li><code>Arrays.asList(...)</code> wraps this single statement in a fixed-size list and returns it.<br />
+   d. The enhanced-for loop runs once, with <code>statement</code> = the <code>EngineStatement</code> just created.<br />
+   e. <code>adaptee.substrate()</code> dispatches to <code>MongoSubstrateAdaptee.substrate()</code>, which returns <code>"MONGODB"</code>.<br />
+   f. <code>statement.getCommand()</code> returns <code>"db.createCollection(\"customers\")"</code> — that is, the string <code>db.createCollection("customers")</code>.<br />
+   g. Concatenation: <code>"MONGODB" + ":" + "db.createCollection(\"customers\")"</code> = <code>"MONGODB:db.createCollection(\"customers\")"</code>.<br />
+   h. <code>artifacts.add(...)</code> — <code>artifacts</code> now contains one element: <code>MONGODB:db.createCollection("customers")</code>.<br />
+   i. Loop ends (only one statement was in the list).<br />
+   j. <code>"plan(" + artifacts + ")"</code> — Java calls <code>artifacts.toString()</code>, which produces <code>[MONGODB:db.createCollection("customers")]</code>. Concatenation yields <code>"plan([MONGODB:db.createCollection(\"customers\")])"</code><br />
+   k. This string is returned.</li>
+</ul>
+</li>
+<li><code>System.out.println(...)</code> receives the string and writes it to standard output, followed by a newline.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>plan([MONGODB:db.createCollection(&quot;customers&quot;)])
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># From the module root
+mvn -o clean package
+
+java -cp target/classes com.realusecase.patterns.AdapterDesignPattern
+</code></pre>
+<p>If the parent reactor is required for the offline build, run from the parent directory first to populate the local repository, then re-run from the module root with <code>-o</code>.</p>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<table>
+<thead>
+<tr>
+<th>Domain</th>
+<th>Incompatible interface</th>
+<th>Target interface</th>
+<th>What the adapter does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Payment gateways</strong></td>
+<td>Each gateway SDK (Stripe, Razorpay, PayPal) has its own charge/refund API</td>
+<td><code>PaymentGateway.charge(amount, currency)</code></td>
+<td>Translates the unified call into each SDK's specific request format</td>
+</tr>
+<tr>
+<td><strong>Logging frameworks</strong></td>
+<td>SLF4J, Log4j, java.util.logging each have different APIs</td>
+<td><code>Logger.log(level, message)</code></td>
+<td>SLF4J's bridge jars are classic adapters</td>
+</tr>
+<tr>
+<td><strong>Legacy ERP integration</strong></td>
+<td>Old system exposes SOAP/XML endpoints</td>
+<td>Modern REST JSON client interface</td>
+<td>Adapter serialises/deserialises between formats</td>
+</tr>
+<tr>
+<td><strong>Cloud storage providers</strong></td>
+<td>S3, GCS, Azure Blob each have their own SDK</td>
+<td><code>ObjectStore.put(key, bytes)</code></td>
+<td>Each provider gets an adapter; the application uses only the common interface</td>
+</tr>
+<tr>
+<td><strong>Database migration tools</strong></td>
+<td>Each RDBMS has its own DDL dialect for <code>ALTER TABLE</code></td>
+<td><code>SchemaMigration.addColumn(table, col, type)</code></td>
+<td>The adapter emits engine-specific SQL for the abstract migration command</td>
+</tr>
+<tr>
+<td><strong>Notification channels</strong></td>
+<td>Email (SMTP), SMS (Twilio), Push (FCM) all have incompatible send APIs</td>
+<td><code>Notifier.send(recipient, message)</code></td>
+<td>Each channel adapter translates to its own protocol</td>
+</tr>
+<tr>
+<td><strong>Stream processing connectors</strong></td>
+<td>Kafka, RabbitMQ, Kinesis each have their own consumer/producer API</td>
+<td><code>MessageBus.publish(topic, payload)</code></td>
+<td>The adapter wraps each client library behind the uniform interface</td>
+</tr>
+</tbody>
+</table>
+</body>
+</html>

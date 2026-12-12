@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Command Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="command-design-pattern-behavioral">Command Design Pattern (Behavioral)</h1>
+<p>Encapsulate a request as an object so that callers are decoupled from the logic that fulfils it, enabling queueing, logging, and deferred execution.</p>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>The Command pattern converts a method invocation into a first-class object. This object carries everything needed to perform the action — the receiver, the method to call, and the arguments — so the caller never needs to know how the work is done. Because commands are objects they can be stored in a list, scheduled for later, composed into macros, or undone if the concrete command keeps enough state to reverse itself.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>In a data platform a single business event — "a schema was deleted" — may trigger several cascading operations: update cross-schema references, purge cached lineage graphs, clean up audit logs. Rather than hard-coding that cascade in one God method, each operation becomes an independent Command object that knows which service to call and which data to pass. The orchestrating code simply appends commands to a queue and fires them in order, completely ignorant of what each command actually does. Swapping, reordering, or adding new operations requires no change to the orchestrator.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>The pattern has four collaborating roles:</p>
+<ol>
+<li><strong>Command interface</strong> — declares a single <code>execute()</code> method. All concrete commands implement this contract.</li>
+<li><strong>Concrete Command</strong> — holds a reference to a Receiver service and to the data (model) needed. Its <code>execute()</code> delegates to the receiver.</li>
+<li><strong>Receiver</strong> — the object that contains the real business logic. Here the receivers are interface types (<code>IPerformUpdateOperationsService</code>, <code>IPerformDeleteOperationsService</code>) so the concrete command is not coupled to any implementation class.</li>
+<li><strong>Invoker / Client</strong> — builds the concrete commands, puts them in a queue, and calls <code>execute()</code> on each one without caring which concrete type it holds.</li>
+</ol>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code> &lt;&lt;interface&gt;&gt;                        &lt;&lt;interface&gt;&gt;
+DataOperationCommand          IPerformUpdateOperationsService
+ +execute(): void              +performUpdateOperations(DataOperationModel): void
+       ^                                       ^
+       |                                       |
+       +--------------------+                  | (held as field)
+                            |                  |
+               UpdateDataCommand ──────────────+
+               - updateService: IPerformUpdateOperationsService
+               - dataOperationModel: DataOperationModel
+               +execute(): void
+
+       +--------------------+
+                            |
+               DeleteDataCommand ──────────────+
+               - deleteService: IPerformDeleteOperationsService   &lt;&lt;interface&gt;&gt;
+               - dataOperationModel: DataOperationModel   IPerformDeleteOperationsService
+               +execute(): void                +performDeleteOperations(DataOperationModel): void
+
+
+DataOperationModel
+- schemaId: String
++getSchemaId(): String
+
+
+CommandDesignPattern (Client / Invoker)
+- queue: List&lt;DataOperationCommand&gt;
++main(String[]): void
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>DataOperationCommand</code></strong> — Command interface; every concrete action must implement <code>execute()</code>.</li>
+<li><strong><code>DataOperationModel</code></strong> — Value object / DTO carrying the data (schemaId) the commands need; passed into commands at construction time.</li>
+<li><strong><code>IPerformUpdateOperationsService</code></strong> — Receiver interface for the update operation; decouples <code>UpdateDataCommand</code> from any concrete update implementation.</li>
+<li><strong><code>IPerformDeleteOperationsService</code></strong> — Receiver interface for the delete operation; decouples <code>DeleteDataCommand</code> from any concrete delete implementation.</li>
+<li><strong><code>UpdateDataCommand</code></strong> — Concrete Command that delegates to <code>IPerformUpdateOperationsService</code> when executed.</li>
+<li><strong><code>DeleteDataCommand</code></strong> — Concrete Command that delegates to <code>IPerformDeleteOperationsService</code> when executed.</li>
+<li><strong><code>CommandDesignPattern</code></strong> — Client and Invoker; builds the command queue and fires each command.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="dataoperationcommandjava"><code>DataOperationCommand.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.command;
+
+public interface DataOperationCommand {
+
+    void execute();
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.command;</code> — Declares that this type belongs to the <code>com.realusecase.patterns.command</code> package. All Command-pattern types live in this sub-package to keep them cohesive and separate from the entry-point class.</li>
+<li><em>(blank line)</em> — Whitespace for readability; has no semantic effect.</li>
+<li><code>public interface DataOperationCommand {</code> — Declares a public interface named <code>DataOperationCommand</code>. Using an interface (rather than an abstract class) means any class can become a command without occupying its single inheritance slot, and Java lambdas can implement it because it is a functional interface.</li>
+<li><em>(blank line)</em> — Whitespace inside the interface body.</li>
+<li><code>void execute();</code> — Declares the single abstract method of the Command contract. Every concrete command must implement this; the invoker calls only this method, so it never needs to know what is behind it. Returning <code>void</code> keeps the contract simple — commands are fire-and-forget here; a richer design might return a result or throw a checked exception.</li>
+<li><code>}</code> — Closes the <code>DataOperationCommand</code> interface body.</li>
+</ul>
+<hr />
+<h3 id="dataoperationmodeljava"><code>DataOperationModel.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.command;
+
+public class DataOperationModel {
+
+    private final String schemaId;
+
+    public DataOperationModel(String schemaId) {
+        this.schemaId = schemaId;
+    }
+
+    public String getSchemaId() {
+        return schemaId;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.command;</code> — Places <code>DataOperationModel</code> in the same package as the commands and receiver interfaces so they all share package-private visibility if needed and travel together.</li>
+<li><em>(blank line)</em> — Readability whitespace.</li>
+<li><code>public class DataOperationModel {</code> — Declares a public concrete class. This is the value object (sometimes called a Parameter Object or DTO) that carries the contextual data a command needs. It is passed into commands at construction time rather than at execution time so the invoker does not have to know what data the command needs.</li>
+<li><em>(blank line)</em> — Whitespace inside the class body.</li>
+<li><code>private final String schemaId;</code> — Declares an immutable field holding the schema identifier string. <code>private</code> enforces encapsulation — callers must use the accessor. <code>final</code> makes the object effectively immutable after construction, which is important because the same model instance is shared between multiple commands; mutability would risk one command corrupting data seen by another.</li>
+<li><em>(blank line)</em> — Whitespace between the field and the constructor.</li>
+<li><code>public DataOperationModel(String schemaId) {</code> — Opens the single constructor. It is public so the client (<code>CommandDesignPattern.main</code>) can instantiate it. Accepting <code>schemaId</code> as a constructor argument enforces that a model can never be created in an uninitialised state.</li>
+<li><code>this.schemaId = schemaId;</code> — Assigns the constructor parameter to the instance field. <code>this.</code> disambiguates the field from the parameter of the same name.</li>
+<li><code>}</code> — Closes the constructor body.</li>
+<li><em>(blank line)</em> — Whitespace between the constructor and the accessor method.</li>
+<li><code>public String getSchemaId() {</code> — Opens the getter. <code>public</code> makes it accessible to the receiver implementations (which may live in different packages). Returning <code>String</code> rather than exposing the field directly preserves the option to change internal representation later.</li>
+<li><code>return schemaId;</code> — Returns the value of the private field to the caller.</li>
+<li><code>}</code> — Closes <code>getSchemaId</code>.</li>
+<li><code>}</code> — Closes the <code>DataOperationModel</code> class body.</li>
+</ul>
+<hr />
+<h3 id="iperformupdateoperationsservicejava"><code>IPerformUpdateOperationsService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.command;
+
+public interface IPerformUpdateOperationsService {
+
+    void performUpdateOperations(DataOperationModel dataOperationModel);
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.command;</code> — Declares the package. Placing the receiver interface in the same package as the command that uses it keeps coupling localised and makes imports clean.</li>
+<li><em>(blank line)</em> — Readability whitespace.</li>
+<li><code>public interface IPerformUpdateOperationsService {</code> — Declares a public interface named <code>IPerformUpdateOperationsService</code>. The <code>I</code> prefix is a Hungarian-notation convention common in enterprise Java to signal that this is an interface. Using an interface here rather than a concrete class is the key design decision: <code>UpdateDataCommand</code> depends on an abstraction, not an implementation, satisfying the Dependency Inversion Principle. In production the interface is wired to a real service (Spring bean); in the demo it is wired to a lambda.</li>
+<li><em>(blank line)</em> — Whitespace inside the interface body.</li>
+<li><code>void performUpdateOperations(DataOperationModel dataOperationModel);</code> — Declares the single abstract method that any update-capable receiver must implement. It accepts the <code>DataOperationModel</code> so the receiver has access to all context it needs. Returning <code>void</code> keeps the receiver contract simple and consistent with the command's <code>execute()</code>. Being a single-method interface makes it a functional interface, allowing lambda expressions to be passed wherever this type is expected.</li>
+<li><code>}</code> — Closes the <code>IPerformUpdateOperationsService</code> interface body.</li>
+</ul>
+<hr />
+<h3 id="iperformdeleteoperationsservicejava"><code>IPerformDeleteOperationsService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.command;
+
+public interface IPerformDeleteOperationsService {
+
+    void performDeleteOperations(DataOperationModel dataOperationModel);
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.command;</code> — Declares the package; same reasoning as for the update interface — colocation with its consumer.</li>
+<li><em>(blank line)</em> — Readability whitespace.</li>
+<li><code>public interface IPerformDeleteOperationsService {</code> — Declares a public interface named <code>IPerformDeleteOperationsService</code>. Mirroring the structure of <code>IPerformUpdateOperationsService</code> makes both receiver contracts predictable and symmetric.</li>
+<li><em>(blank line)</em> — Whitespace inside the interface body.</li>
+<li><code>void performDeleteOperations(DataOperationModel dataOperationModel);</code> — Declares the single abstract method for the delete receiver. Accepting <code>DataOperationModel</code> as the parameter gives the implementation access to the schema identifier. The method is a functional interface because it has exactly one abstract method.</li>
+<li><code>}</code> — Closes the <code>IPerformDeleteOperationsService</code> interface body.</li>
+</ul>
+<hr />
+<h3 id="updatedatacommandjava"><code>UpdateDataCommand.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.command;
+
+public class UpdateDataCommand implements DataOperationCommand {
+
+    private final IPerformUpdateOperationsService updateService;
+    private final DataOperationModel dataOperationModel;
+
+    public UpdateDataCommand(IPerformUpdateOperationsService updateService,
+            DataOperationModel dataOperationModel) {
+        this.updateService = updateService;
+        this.dataOperationModel = dataOperationModel;
+    }
+
+    @Override
+    public void execute() {
+        updateService.performUpdateOperations(dataOperationModel);
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.command;</code> — Declares the package; keeps <code>UpdateDataCommand</code> co-located with the interface it implements and the receiver interface it depends on.</li>
+<li><em>(blank line)</em> — Readability whitespace.</li>
+<li><code>public class UpdateDataCommand implements DataOperationCommand {</code> — Declares a public concrete class that fulfils the <code>DataOperationCommand</code> contract. The <code>implements</code> clause commits this class to providing a concrete <code>execute()</code>. Naming it <code>UpdateDataCommand</code> makes its intent self-documenting.</li>
+<li><em>(blank line)</em> — Whitespace before the field declarations.</li>
+<li><code>private final IPerformUpdateOperationsService updateService;</code> — Declares an immutable reference to the receiver. <code>private</code> hides it from external code. <code>final</code> ensures it cannot be reassigned after construction, making the command's behaviour deterministic for its lifetime. Typed as the interface (not a concrete class) so the command has no compile-time dependency on any real service implementation.</li>
+<li><code>private final DataOperationModel dataOperationModel;</code> — Declares an immutable reference to the data the command will act on. Pre-binding the model at construction time (rather than passing it at execute time) allows the invoker to call <code>execute()</code> without knowing anything about what data is needed. This is the "closure over state" aspect of the Command pattern.</li>
+<li><em>(blank line)</em> — Whitespace between fields and constructor.</li>
+<li><code>public UpdateDataCommand(IPerformUpdateOperationsService updateService,</code> — Opens the constructor. <code>public</code> allows the client to instantiate it. The first parameter accepts any implementation of <code>IPerformUpdateOperationsService</code> — including a lambda — supporting dependency injection.</li>
+<li><code>DataOperationModel dataOperationModel) {</code> — Continues the constructor parameter list (continuation indentation). Accepts the model so the command captures it before the invoker forgets about it.</li>
+<li><code>this.updateService = updateService;</code> — Assigns the injected receiver to the field. <code>this.</code> disambiguates.</li>
+<li><code>this.dataOperationModel = dataOperationModel;</code> — Assigns the injected model to the field. Together with the previous line this is Constructor Injection — all dependencies are supplied at build time.</li>
+<li><code>}</code> — Closes the constructor body.</li>
+<li><em>(blank line)</em> — Whitespace before the execute method.</li>
+<li><code>@Override</code> — Annotation telling the compiler that the following method must be present in a supertype. Here it confirms <code>execute()</code> satisfies <code>DataOperationCommand</code>. Causes a compile error if the signature drifts, providing a safety net.</li>
+<li><code>public void execute() {</code> — Opens the concrete implementation of the Command's only method. <code>public</code> because the invoker accesses it through the <code>DataOperationCommand</code> interface reference. <code>void</code> matches the interface declaration.</li>
+<li><code>updateService.performUpdateOperations(dataOperationModel);</code> — The heart of the Concrete Command. It delegates entirely to the receiver (<code>updateService</code>), passing the pre-bound model. The command itself has no business logic — it is a pure dispatcher. This is intentional: business logic lives in the receiver, not the command, keeping each class focused on a single responsibility.</li>
+<li><code>}</code> — Closes the <code>execute</code> method body.</li>
+<li><code>}</code> — Closes the <code>UpdateDataCommand</code> class body.</li>
+</ul>
+<hr />
+<h3 id="deletedatacommandjava"><code>DeleteDataCommand.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.command;
+
+public class DeleteDataCommand implements DataOperationCommand {
+
+    private final IPerformDeleteOperationsService deleteService;
+    private final DataOperationModel dataOperationModel;
+
+    public DeleteDataCommand(IPerformDeleteOperationsService deleteService,
+            DataOperationModel dataOperationModel) {
+        this.deleteService = deleteService;
+        this.dataOperationModel = dataOperationModel;
+    }
+
+    @Override
+    public void execute() {
+        deleteService.performDeleteOperations(dataOperationModel);
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.command;</code> — Declares the package; colocation with <code>DataOperationCommand</code> and the delete receiver interface it uses.</li>
+<li><em>(blank line)</em> — Readability whitespace.</li>
+<li><code>public class DeleteDataCommand implements DataOperationCommand {</code> — Declares the concrete delete command. The class name immediately communicates its intent. By implementing <code>DataOperationCommand</code> it is interchangeable with <code>UpdateDataCommand</code> from the invoker's perspective.</li>
+<li><em>(blank line)</em> — Whitespace before field declarations.</li>
+<li><code>private final IPerformDeleteOperationsService deleteService;</code> — Declares an immutable receiver reference typed to the delete receiver interface. <code>private final</code> for the same reasons as in <code>UpdateDataCommand</code>: encapsulation and immutability. Using the interface rather than a concrete class means the command works with any delete implementation.</li>
+<li><code>private final DataOperationModel dataOperationModel;</code> — Declares an immutable reference to the data model. Pre-binding at construction time is what makes the invoker's loop trivially simple.</li>
+<li><em>(blank line)</em> — Whitespace before the constructor.</li>
+<li><code>public DeleteDataCommand(IPerformDeleteOperationsService deleteService,</code> — Opens the constructor. Accepts the delete receiver as the first argument; being typed to the interface allows a lambda or any real service to be injected.</li>
+<li><code>DataOperationModel dataOperationModel) {</code> — Continues the parameter list. The model parameter delivers the data the command will operate on.</li>
+<li><code>this.deleteService = deleteService;</code> — Stores the receiver in the final field.</li>
+<li><code>this.dataOperationModel = dataOperationModel;</code> — Stores the model in the final field. Both assignments complete Constructor Injection.</li>
+<li><code>}</code> — Closes the constructor body.</li>
+<li><em>(blank line)</em> — Whitespace before the execute method.</li>
+<li><code>@Override</code> — Compiler check that <code>execute()</code> is genuinely overriding the interface method.</li>
+<li><code>public void execute() {</code> — Opens the concrete <code>execute</code> implementation for the delete command.</li>
+<li><code>deleteService.performDeleteOperations(dataOperationModel);</code> — Delegates to the pre-bound receiver with the pre-bound model. Exactly parallel to <code>UpdateDataCommand.execute()</code> — the structural symmetry shows the pattern's uniformity.</li>
+<li><code>}</code> — Closes the <code>execute</code> method body.</li>
+<li><code>}</code> — Closes the <code>DeleteDataCommand</code> class body.</li>
+</ul>
+<hr />
+<h3 id="commanddesignpatternjava"><code>CommandDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import java.util.ArrayList;
+import java.util.List;
+import com.realusecase.patterns.command.DataOperationCommand;
+import com.realusecase.patterns.command.DataOperationModel;
+import com.realusecase.patterns.command.DeleteDataCommand;
+import com.realusecase.patterns.command.UpdateDataCommand;
+
+public class CommandDesignPattern {
+
+    public static void main(String[] args) {
+        DataOperationModel model = new DataOperationModel(&quot;schema-1&quot;);
+
+        List&lt;DataOperationCommand&gt; queue = new ArrayList&lt;&gt;();
+        queue.add(new UpdateDataCommand(
+                m -&gt; System.out.println(&quot;updating references for &quot; + m.getSchemaId()), model));
+        queue.add(new DeleteDataCommand(
+                m -&gt; System.out.println(&quot;deleting references for &quot; + m.getSchemaId()), model));
+
+        System.out.println(&quot;queued &quot; + queue.size() + &quot; commands&quot;);
+        for (DataOperationCommand command : queue) {
+            command.execute();
+        }
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — Places the entry-point class one level above the <code>command</code> sub-package. This separation reflects that <code>CommandDesignPattern</code> is the orchestrator/client, while the sub-package holds the pattern's internals.</li>
+<li><em>(blank line)</em> — Readability whitespace.</li>
+<li><code>import java.util.ArrayList;</code> — Brings <code>ArrayList</code> into scope. It is the concrete <code>List</code> implementation used for the command queue. Without this import, <code>ArrayList</code> would need to be fully qualified.</li>
+<li><code>import java.util.List;</code> — Brings the <code>List</code> interface into scope. The queue variable is typed to the interface (<code>List</code>) not the implementation (<code>ArrayList</code>), following the "program to an interface" principle.</li>
+<li><code>import com.realusecase.patterns.command.DataOperationCommand;</code> — Brings the Command interface into scope so the queue can be typed <code>List&lt;DataOperationCommand&gt;</code>.</li>
+<li><code>import com.realusecase.patterns.command.DataOperationModel;</code> — Brings the model class into scope so the client can construct it.</li>
+<li><code>import com.realusecase.patterns.command.DeleteDataCommand;</code> — Brings the concrete delete command into scope for construction.</li>
+<li><code>import com.realusecase.patterns.command.UpdateDataCommand;</code> — Brings the concrete update command into scope for construction.</li>
+<li><em>(blank line)</em> — Readability whitespace.</li>
+<li><code>public class CommandDesignPattern {</code> — Declares the public entry-point class. Naming the class after the pattern makes the demo self-describing. This class plays both the Client role (constructs commands) and the Invoker role (fires the queue).</li>
+<li><em>(blank line)</em> — Whitespace inside the class body.</li>
+<li><code>public static void main(String[] args) {</code> — Opens the program entry point. <code>public static</code> is required by the JVM launcher. <code>void</code> because the JVM does not use a return value from <code>main</code>. <code>String[] args</code> accepts command-line arguments, though none are used here.</li>
+<li><code>DataOperationModel model = new DataOperationModel("schema-1");</code> — Constructs the shared data model with the schema identifier <code>"schema-1"</code>. Creating it once and passing it to both commands demonstrates that the Command pattern supports sharing context across multiple commands without duplicating data. In production this model would carry a real schema UUID or composite key.</li>
+<li><em>(blank line)</em> — Whitespace between the model creation and the queue setup.</li>
+<li><code>List&lt;DataOperationCommand&gt; queue = new ArrayList&lt;&gt;();</code> — Declares the command queue. Typed to the <code>DataOperationCommand</code> interface so the queue is homogeneous from the invoker's perspective — it does not matter whether the next entry is an update or a delete command. <code>ArrayList</code> gives O(1) iteration and is appropriate here because we add all commands before iterating.</li>
+<li><code>queue.add(new UpdateDataCommand(</code> — Opens the construction of the first concrete command and immediately adds it to the queue. The <code>add</code> call is the Client role: assembling the command with its receiver and data.</li>
+<li><code>m -&gt; System.out.println("updating references for " + m.getSchemaId()), model));</code> — This is the lambda that implements <code>IPerformUpdateOperationsService</code>. Because <code>IPerformUpdateOperationsService</code> is a functional interface (single abstract method), a lambda is syntactically valid here. <code>m</code> is the parameter name for the <code>DataOperationModel</code> argument. <code>m.getSchemaId()</code> retrieves the schema id string from the model. <code>System.out.println(...)</code> prints the update message. In a real application this lambda would be replaced by a Spring bean implementing the interface. The closing <code>, model))</code> passes the pre-created model as the second constructor argument and closes both the <code>new UpdateDataCommand(...)</code> and the <code>queue.add(...)</code> call.</li>
+<li><code>queue.add(new DeleteDataCommand(</code> — Opens the construction and queuing of the second concrete command. Structurally identical to the update command addition, demonstrating the uniformity the pattern provides.</li>
+<li><code>m -&gt; System.out.println("deleting references for " + m.getSchemaId()), model));</code> — Lambda implementing <code>IPerformDeleteOperationsService</code>. <code>m.getSchemaId()</code> retrieves the same schema id from the same shared model. The printed string differs to distinguish this operation from the update. Closing <code>, model))</code> passes the model and closes both the constructor call and the <code>add</code> call.</li>
+<li><em>(blank line)</em> — Whitespace before the invoker logic.</li>
+<li><code>System.out.println("queued " + queue.size() + " commands");</code> — Prints the count of commands in the queue before executing them. <code>queue.size()</code> returns <code>2</code> at this point. This line represents the Invoker's awareness of the queue size; in a real system this might be a log statement before dispatching a batch job.</li>
+<li><code>for (DataOperationCommand command : queue) {</code> — Opens an enhanced for loop that iterates over every command in the queue. The loop variable <code>command</code> is typed to the <code>DataOperationCommand</code> interface — the loop body has zero knowledge of whether it is holding an <code>UpdateDataCommand</code> or a <code>DeleteDataCommand</code>. This is the Invoker role in its purest form.</li>
+<li><code>command.execute();</code> — Calls the Command interface's only method on each command. Polymorphic dispatch sends this call to the correct concrete implementation. The invoker has no <code>if/else</code> or <code>instanceof</code> check; the pattern eliminates all of that conditional logic.</li>
+<li><code>}</code> — Closes the enhanced for loop body.</li>
+<li><code>}</code> — Closes the <code>main</code> method body.</li>
+<li><code>}</code> — Closes the <code>CommandDesignPattern</code> class body.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why Command pattern instead of direct method calls?</strong><br />
+If <code>CommandDesignPattern.main()</code> called the update logic and delete logic directly, the orchestrator would be coupled to both service implementations. Adding a third operation (e.g., invalidate cache) would require modifying the orchestrator. With the Command pattern, adding the operation means creating one new class that implements <code>DataOperationCommand</code>, and appending one <code>queue.add(...)</code> line. The orchestrator loop is closed for modification.</p>
+<p><strong>Why separate <code>IPerformUpdateOperationsService</code> and <code>IPerformDeleteOperationsService</code> instead of a single service interface?</strong><br />
+Each receiver interface models exactly one cohesive responsibility, following the Interface Segregation Principle. A class that only performs updates does not need to implement a delete method. The separation also allows different Spring beans, mock objects, or lambdas to be injected per operation independently.</p>
+<p><strong>Why pass the model to the constructor rather than to <code>execute()</code>?</strong><br />
+Binding data at construction time decouples the invoker from the data. The invoker's loop calls <code>command.execute()</code> with zero arguments — it does not need to know what data each command needs. This matches the real-world scenario where a scheduler or event queue fires commands without knowing their payloads.</p>
+<p><strong>Why use <code>final</code> fields in <code>UpdateDataCommand</code> and <code>DeleteDataCommand</code>?</strong><br />
+The same command object could in principle be queued and executed multiple times. Immutable fields guarantee that repeated execution always uses the same receiver and model, preventing subtle bugs caused by external mutation.</p>
+<p><strong>Why use a lambda instead of a concrete class for the receivers in main?</strong><br />
+The demo's goal is to show the Command pattern, not to implement a real service. Lambdas are the shortest, most readable way to provide a functional-interface implementation inline, keeping the demo's noise low. In production the lambda is replaced by <code>@Service</code>-annotated classes injected by Spring.</p>
+<p><strong>Trade-offs:</strong><br />
+- Adding every new operation type requires a new Concrete Command class — the pattern has a class-per-operation cost.<br />
+- With only a single <code>execute()</code> method and no <code>undo()</code>, the current design does not support rollback. Extending it requires adding <code>undo()</code> to <code>DataOperationCommand</code> and implementing reverse logic in each concrete command.<br />
+- The shared mutable <code>DataOperationModel</code> reference is safe here because the model is immutable (<code>final String</code>). If the model were mutable, concurrent command execution would require defensive copies.</p>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when main() runs)</h2>
+<ol>
+<li><strong>JVM calls <code>CommandDesignPattern.main(new String[0])</code>.</strong></li>
+<li><strong>Line 13:</strong> <code>new DataOperationModel("schema-1")</code> is constructed. The <code>schemaId</code> field is set to <code>"schema-1"</code>. The reference is stored in <code>model</code>.</li>
+<li><strong>Line 15:</strong> <code>new ArrayList&lt;&gt;()</code> is constructed. The list is empty. Reference stored in <code>queue</code>.</li>
+<li><strong>Lines 16-17:</strong> <code>new UpdateDataCommand(lambda_A, model)</code> is constructed. Inside the constructor, <code>this.updateService</code> is set to <code>lambda_A</code> (a <code>IPerformUpdateOperationsService</code> backed by the print statement) and <code>this.dataOperationModel</code> is set to <code>model</code>. The finished command object is appended to <code>queue</code>. Queue size is now 1.</li>
+<li><strong>Lines 18-19:</strong> <code>new DeleteDataCommand(lambda_B, model)</code> is constructed. Inside the constructor, <code>this.deleteService</code> is set to <code>lambda_B</code> (a <code>IPerformDeleteOperationsService</code> backed by the print statement) and <code>this.dataOperationModel</code> is set to <code>model</code>. The finished command object is appended to <code>queue</code>. Queue size is now 2.</li>
+<li><strong>Line 21:</strong> <code>queue.size()</code> returns <code>2</code>. <code>System.out.println</code> outputs: <code>queued 2 commands</code>.</li>
+<li><strong>Line 22:</strong> The enhanced for loop begins. Iterator starts at index 0.</li>
+<li><strong>First iteration — <code>command</code> = <code>UpdateDataCommand</code> instance:</strong></li>
+<li>Line 23: <code>command.execute()</code> dispatches to <code>UpdateDataCommand.execute()</code>.</li>
+<li>Inside <code>execute()</code>: <code>updateService.performUpdateOperations(dataOperationModel)</code> is called.</li>
+<li><code>updateService</code> is <code>lambda_A</code>; it receives <code>model</code>, calls <code>model.getSchemaId()</code> which returns <code>"schema-1"</code>, and <code>System.out.println</code> outputs: <code>updating references for schema-1</code>.</li>
+<li><strong>Second iteration — <code>command</code> = <code>DeleteDataCommand</code> instance:</strong></li>
+<li>Line 23: <code>command.execute()</code> dispatches to <code>DeleteDataCommand.execute()</code>.</li>
+<li>Inside <code>execute()</code>: <code>deleteService.performDeleteOperations(dataOperationModel)</code> is called.</li>
+<li><code>deleteService</code> is <code>lambda_B</code>; it receives <code>model</code>, calls <code>model.getSchemaId()</code> which returns <code>"schema-1"</code>, and <code>System.out.println</code> outputs: <code>deleting references for schema-1</code>.</li>
+<li><strong>Loop ends.</strong> <code>main</code> returns. JVM exits.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>queued 2 commands
+updating references for schema-1
+deleting references for schema-1
+</code></pre>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># From the project root directory
+mvn -o clean package -pl RealUseCase_Command_Design_Pattern
+
+# Run the main class
+java -cp RealUseCase_Command_Design_Pattern/target/classes \
+  com.realusecase.patterns.CommandDesignPattern
+</code></pre>
+<p>Or from inside the module directory:</p>
+<pre><code class="language-bash">mvn -o clean package
+java -cp target/classes com.realusecase.patterns.CommandDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ul>
+<li><strong>Database transaction batching</strong> — Wrap each SQL statement (INSERT, UPDATE, DELETE) as a command and execute the batch inside a transaction. If any command fails the batch can be aborted cleanly because the invoker controls execution.</li>
+<li><strong>Undo/redo stacks in editors</strong> — Each keystroke or formatting action is a command. Two stacks (undo/redo) hold command objects; undo calls <code>undo()</code> on the top-of-stack command; redo re-executes it.</li>
+<li><strong>Job queue / background worker</strong> — HTTP request handlers push commands onto a durable queue (Kafka, RabbitMQ). Worker threads pull commands and call <code>execute()</code>, achieving decoupled async processing.</li>
+<li><strong>Macro recording in GUIs</strong> — Every user action is a command. Recording stores the sequence; replay re-executes the sequence against the same or a different target.</li>
+<li><strong>Order processing pipelines</strong> — An e-commerce platform builds a pipeline of commands for each order: validate payment, reserve inventory, send confirmation email. Each step is a command; a pipeline executor fires them in sequence and can retry failed commands individually.</li>
+<li><strong>Event sourcing</strong> — Every state change to an aggregate is represented as an immutable command (event). Replaying the command log from the beginning reconstructs the current state, providing a full audit trail and the ability to project state to any historical point.</li>
+<li><strong>Schema lifecycle management (direct analogy)</strong> — In a metadata platform, when a schema version is deprecated: update downstream pipeline configs, archive lineage metadata, notify subscribers, remove cached schemas. Each of these is an independent command; a schema lifecycle service queues and fires them, keeping the lifecycle orchestrator ignorant of each operation's internals.</li>
+</ul>
+</body>
+</html>

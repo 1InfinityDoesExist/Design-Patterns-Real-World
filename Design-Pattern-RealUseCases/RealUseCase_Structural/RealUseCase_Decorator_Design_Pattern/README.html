@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Decorator Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="decorator-design-pattern-structural">Decorator Design Pattern (Structural)</h1>
+<p>Wrap an existing object with a new object that implements the same interface, adding behaviour before or after delegating to the wrapped object — without touching the original class.</p>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>The Decorator pattern solves the problem of adding responsibilities to individual objects at runtime without sub-classing every combination of features. Sub-classing explodes exponentially when you need to mix-and-match behaviours (e.g., a cache that is both metrics-tracked and multi-tiered). The Decorator keeps each concern in its own class, all sharing one interface, so they compose freely.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>In real production services a single logical cache is almost always a hierarchy of tiers: a small, ultra-fast in-process heap cache (L0) in front of a larger but slower cache (L1, e.g., Redis or Memcached). The business logic above the cache should not know how many tiers exist — it calls <code>get</code>/<code>put</code> on one <code>Cache</code> object. <code>MultiLevelCache</code> is exactly that facade: it implements <code>Cache</code> itself, holds two <code>Cache</code> delegates (l0 and l1), and applies the tier-lookup-and-promotion algorithm transparently. The <code>CaffeineCache</code> concretely models the well-known Caffeine in-process cache library, reduced here to its essential contract.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<ol>
+<li>A <strong>Component interface</strong> declares the contract every participant must honour.</li>
+<li>One or more <strong>Concrete Components</strong> implement that contract with real, standalone logic.</li>
+<li>A <strong>Decorator</strong> also implements the same interface but holds one or more references to objects of that same interface. Its method implementations delegate to those references, adding cross-cutting logic before or after (or both).</li>
+<li>Client code only talks to the Component interface; the decoration is invisible.</li>
+</ol>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code>              +-----------------------------+
+              |       &lt;&lt;interface&gt;&gt;         |
+              |            Cache            |
+              |-----------------------------|
+              | +get(key: String): String   |
+              | +put(key: String,           |
+              |      value: String): void   |
+              +-----------------------------+
+                   ^                  ^
+      implements   |                  |  implements
+                   |                  |
+  +---------------------+     +-------------------------+
+  |    CaffeineCache    |     |     MultiLevelCache     |
+  |---------------------|     |-------------------------|
+  | -store:             |     | -l0: Cache              |
+  |   Map&lt;String,String&gt;|     | -l1: Cache              |
+  | +get(key): String   |     | +MultiLevelCache(       |
+  | +put(key, value)    |     |     l0: Cache,          |
+  +---------------------+     |     l1: Cache)          |
+            ^                 | +get(key): String       |
+            |                 | +put(key, value): void  |
+            |  aggregates     +-------------------------+
+            |  (l0, l1)               |
+            +-------------------------+
+</code></pre>
+<p><code>MultiLevelCache</code> both <strong>implements</strong> <code>Cache</code> (so callers see a uniform <code>Cache</code>) and <strong>aggregates</strong> two <code>Cache</code> objects (so it can delegate to them), which is the Decorator structure.</p>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><strong><code>Cache</code> (interface)</strong> — Component contract. Declares <code>get</code> and <code>put</code>. Every participant (concrete component and decorator alike) must honour this type.</li>
+<li><strong><code>CaffeineCache</code> (concrete component)</strong> — A plain in-memory <code>HashMap</code>-backed cache. Provides the real storage. Named after the production Caffeine library but kept minimal here.</li>
+<li><strong><code>MultiLevelCache</code> (concrete decorator)</strong> — Wraps two <code>Cache</code> delegates. Adds the L0/L1 tier-lookup-and-promotion algorithm. Is itself a <code>Cache</code>, so it can be nested further.</li>
+<li><strong><code>DecoratorDesignPattern</code> (client / entry point)</strong> — Assembles the object graph and exercises it.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="cachejava"><code>Cache.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.decorator;
+
+public interface Cache {
+
+    String get(String key);
+
+    void put(String key, String value);
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.decorator;</code> — Declares this compilation unit as belonging to the <code>com.realusecase.patterns.decorator</code> package; required by Java so the compiler and runtime can locate the type.</li>
+<li><em>(blank line)</em> — Blank separator; no semantic effect.</li>
+<li><code>public interface Cache {</code> — Declares <code>Cache</code> as a <code>public</code> interface named <code>Cache</code>; <code>public</code> means any class in any package can reference this type; <code>interface</code> means it defines a contract with no state, only method signatures; <code>{</code> opens the interface body.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>String get(String key);</code> — Declares an abstract method <code>get</code> that accepts a <code>String</code> key and returns a <code>String</code> value (or <code>null</code> if the key is absent); all implementors must provide this method; this is the read operation of the cache contract.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>void put(String key, String value);</code> — Declares an abstract method <code>put</code> that accepts a <code>String</code> key and a <code>String</code> value and returns nothing; all implementors must provide this method; this is the write operation of the cache contract.</li>
+<li><code>}</code> — Closes the <code>Cache</code> interface body.</li>
+</ul>
+<hr />
+<h3 id="caffeinecachejava"><code>CaffeineCache.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.decorator;
+
+import java.util.HashMap;
+import java.util.Map;
+
+public class CaffeineCache implements Cache {
+
+    private final Map&lt;String, String&gt; store = new HashMap&lt;&gt;();
+
+    @Override
+    public String get(String key) {
+        return store.get(key);
+    }
+
+    @Override
+    public void put(String key, String value) {
+        store.put(key, value);
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.decorator;</code> — Places <code>CaffeineCache</code> in the same package as <code>Cache</code>; this is required and allows the class to satisfy the <code>Cache</code> interface reference without extra imports within the package.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>import java.util.HashMap;</code> — Brings <code>HashMap</code> into scope; <code>HashMap</code> is the concrete <code>Map</code> implementation used to store key/value pairs in O(1) average time.</li>
+<li><code>import java.util.Map;</code> — Brings the <code>Map</code> interface into scope; declaring the field as <code>Map</code> rather than <code>HashMap</code> programs to the interface so the storage implementation could be swapped later.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>public class CaffeineCache implements Cache {</code> — Declares <code>CaffeineCache</code> as a concrete public class that fulfils the <code>Cache</code> contract; <code>implements Cache</code> compels the compiler to verify that both <code>get</code> and <code>put</code> are provided; <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>private final Map&lt;String, String&gt; store = new HashMap&lt;&gt;();</code> — Declares the backing store as a <code>Map</code> from <code>String</code> to <code>String</code>; <code>private</code> hides it from callers (encapsulation); <code>final</code> prevents re-assignment of the field reference (the map itself is still mutable); <code>new HashMap&lt;&gt;()</code> allocates an empty hash map immediately at field initialisation so no constructor is needed; <code>&lt;&gt;</code> is the diamond operator that infers the generic type arguments.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>@Override</code> — Annotation that tells the compiler this method is intended to override a method declared in a super-type; the compiler will error if no such method exists, preventing silent mistakes.</li>
+<li><code>public String get(String key) {</code> — Implements the <code>get</code> method from the <code>Cache</code> interface; <code>public</code> is required because interface methods are public; <code>String key</code> is the lookup key; <code>{</code> opens the method body.</li>
+<li><code>return store.get(key);</code> — Delegates to <code>HashMap.get</code>; returns the value stored under <code>key</code>, or <code>null</code> if the key is absent; this is the entire read implementation for a plain in-memory cache.</li>
+<li><code>}</code> — Closes the <code>get</code> method body.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>@Override</code> — Same purpose as above; asserts this method implements <code>put</code> from <code>Cache</code>.</li>
+<li><code>public void put(String key, String value) {</code> — Implements the <code>put</code> method from the <code>Cache</code> interface; <code>void</code> because storing a value produces no meaningful return; <code>{</code> opens the method body.</li>
+<li><code>store.put(key, value);</code> — Delegates to <code>HashMap.put</code>; stores the key/value pair, overwriting any previous value for the same key; this is the entire write implementation.</li>
+<li><code>}</code> — Closes the <code>put</code> method body.</li>
+<li><code>}</code> — Closes the <code>CaffeineCache</code> class body.</li>
+</ul>
+<hr />
+<h3 id="multilevelcachejava"><code>MultiLevelCache.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.decorator;
+
+public class MultiLevelCache implements Cache {
+
+    private final Cache l0;
+    private final Cache l1;
+
+    public MultiLevelCache(Cache l0, Cache l1) {
+        this.l0 = l0;
+        this.l1 = l1;
+    }
+
+    @Override
+    public String get(String key) {
+        String value = l0.get(key);
+        if (value != null) {
+            System.out.println(&quot;L0 hit: &quot; + key);
+            return value;
+        }
+        value = l1.get(key);
+        if (value != null) {
+            System.out.println(&quot;L1 hit, promoting to L0: &quot; + key);
+            l0.put(key, value);
+        }
+        return value;
+    }
+
+    @Override
+    public void put(String key, String value) {
+        l0.put(key, value);
+        l1.put(key, value);
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.decorator;</code> — Places <code>MultiLevelCache</code> in the same package as <code>Cache</code> and <code>CaffeineCache</code>; keeps the decorator co-located with the component and concrete components.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>public class MultiLevelCache implements Cache {</code> — Declares <code>MultiLevelCache</code> as a concrete public class that also fulfils the <code>Cache</code> contract; because it implements <code>Cache</code> it is substitutable everywhere a <code>Cache</code> is expected — this is the critical Decorator property (the decorator IS-A Component); <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>private final Cache l0;</code> — Declares the L0 (fastest/nearest) cache tier as a <code>Cache</code> reference; <code>private</code> ensures tiers cannot be accessed or replaced from outside; <code>final</code> guarantees l0 is assigned exactly once (in the constructor) and never re-pointed; typed as the <code>Cache</code> interface, not a concrete class, so any cache implementation can serve as L0.</li>
+<li><code>private final Cache l1;</code> — Same semantics as <code>l0</code> but for the L1 (slower/larger) tier; keeping both as <code>Cache</code> interface references enables arbitrary nesting (a <code>MultiLevelCache</code> itself can be passed as l1 to create L0/L1/L2 hierarchies).</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>public MultiLevelCache(Cache l0, Cache l1) {</code> — Constructor; takes the two delegates through constructor injection (Dependency Inversion); the caller decides what concrete caches to provide, keeping <code>MultiLevelCache</code> open for extension; <code>{</code> opens the constructor body.</li>
+<li><code>this.l0 = l0;</code> — Assigns the parameter <code>l0</code> to the instance field <code>this.l0</code>; <code>this.</code> is necessary because the parameter name shadows the field name; stores the L0 reference for later use.</li>
+<li><code>this.l1 = l1;</code> — Assigns the parameter <code>l1</code> to the instance field <code>this.l1</code>; same disambiguation need as above; stores the L1 reference.</li>
+<li><code>}</code> — Closes the constructor body.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>@Override</code> — Asserts this method implements <code>get</code> from the <code>Cache</code> interface; the compiler will flag if the signature does not match.</li>
+<li><code>public String get(String key) {</code> — The decorated <code>get</code> method; it has exactly the same signature as <code>Cache.get</code> so callers notice no difference; inside is where the extra behaviour (tier lookup) lives; <code>{</code> opens the method body.</li>
+<li><code>String value = l0.get(key);</code> — Asks the fastest tier (L0) first; stores the result in a local variable <code>value</code>; a <code>null</code> return means the key is not in L0.</li>
+<li><code>if (value != null) {</code> — Checks whether L0 held the key; <code>!= null</code> is the idiom for a cache hit because <code>HashMap.get</code> returns <code>null</code> for absent keys; <code>{</code> opens the L0-hit branch.</li>
+<li><code>System.out.println("L0 hit: " + key);</code> — Prints a diagnostic line to standard output identifying which key was found in L0; in production this would be a metrics counter increment; the message format is <code>"L0 hit: "</code> concatenated with the key.</li>
+<li><code>return value;</code> — Returns the cached value immediately, bypassing L1 entirely; this is the fast path.</li>
+<li><code>}</code> — Closes the L0-hit <code>if</code> block.</li>
+<li><code>value = l1.get(key);</code> — L0 missed; now asks the L1 tier; re-uses the same <code>value</code> local variable; again, <code>null</code> means L1 also missed.</li>
+<li><code>if (value != null) {</code> — Checks for an L1 hit; <code>{</code> opens the L1-hit branch.</li>
+<li><code>System.out.println("L1 hit, promoting to L0: " + key);</code> — Prints a diagnostic line indicating an L1 cache hit and that the value will be promoted; promotion reduces future latency by keeping the hot key in the faster tier.</li>
+<li><code>l0.put(key, value);</code> — Promotes the key/value pair into L0 so the next <code>get</code> call for the same key will return from the faster tier (L0 hit); this is the "read-through promotion" strategy.</li>
+<li><code>}</code> — Closes the L1-hit <code>if</code> block.</li>
+<li><code>return value;</code> — Returns whatever L1 returned (a value if L1 hit, or <code>null</code> if both tiers missed); this is the exit point for L1-hit and full-miss paths.</li>
+<li><code>}</code> — Closes the <code>get</code> method body.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>@Override</code> — Asserts this method implements <code>put</code> from the <code>Cache</code> interface.</li>
+<li><code>public void put(String key, String value) {</code> — The decorated <code>put</code> method; adds the write-through-to-all-tiers behaviour; <code>{</code> opens the method body.</li>
+<li><code>l0.put(key, value);</code> — Writes the key/value into L0; ensures the fastest tier is always warm after a write.</li>
+<li><code>l1.put(key, value);</code> — Writes the same key/value into L1; ensures durability at the next tier so an L0 eviction (in a real Caffeine cache) does not result in a cold miss at L1.</li>
+<li><code>}</code> — Closes the <code>put</code> method body.</li>
+<li><code>}</code> — Closes the <code>MultiLevelCache</code> class body.</li>
+</ul>
+<hr />
+<h3 id="decoratordesignpatternjava"><code>DecoratorDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.decorator.Cache;
+import com.realusecase.patterns.decorator.CaffeineCache;
+import com.realusecase.patterns.decorator.MultiLevelCache;
+
+public class DecoratorDesignPattern {
+
+    public static void main(String[] args) {
+        Cache cache = new MultiLevelCache(new CaffeineCache(), new CaffeineCache());
+        cache.put(&quot;k1&quot;, &quot;v1&quot;);
+        System.out.println(cache.get(&quot;k1&quot;));
+        System.out.println(cache.get(&quot;k1&quot;));
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — Places the entry-point class in the parent package <code>com.realusecase.patterns</code>, separate from the <code>decorator</code> sub-package; this mirrors real project organisation where the driver/app class sits above the pattern implementation packages.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>import com.realusecase.patterns.decorator.Cache;</code> — Brings the <code>Cache</code> interface into scope in this compilation unit; needed because the local variable <code>cache</code> is declared as type <code>Cache</code>.</li>
+<li><code>import com.realusecase.patterns.decorator.CaffeineCache;</code> — Brings <code>CaffeineCache</code> into scope so it can be instantiated with <code>new CaffeineCache()</code>.</li>
+<li><code>import com.realusecase.patterns.decorator.MultiLevelCache;</code> — Brings <code>MultiLevelCache</code> into scope so it can be instantiated with <code>new MultiLevelCache(...)</code>.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>public class DecoratorDesignPattern {</code> — Declares the main class; <code>public</code> makes it accessible from the JVM launcher; <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — Blank separator.</li>
+<li><code>public static void main(String[] args) {</code> — The JVM entry point; <code>public</code> is required by the JVM launcher protocol; <code>static</code> means no instance of the enclosing class is needed; <code>void</code> because the JVM does not use a return value; <code>String[] args</code> captures any command-line arguments (unused here); <code>{</code> opens the method body.</li>
+<li><code>Cache cache = new MultiLevelCache(new CaffeineCache(), new CaffeineCache());</code> — Assembles the decorated object graph: two separate <code>CaffeineCache</code> instances are constructed (one to act as L0, another as L1), then wrapped inside a <code>MultiLevelCache</code>; the variable type is the <code>Cache</code> interface — not <code>MultiLevelCache</code> — demonstrating that client code is fully decoupled from the decorator's concrete class; only <code>Cache</code> operations will be called through this reference.</li>
+<li><code>cache.put("k1", "v1");</code> — Writes the key <code>"k1"</code> with value <code>"v1"</code> through the <code>Cache</code> interface; at runtime this dispatches to <code>MultiLevelCache.put</code>, which writes to both l0 and l1.</li>
+<li><code>System.out.println(cache.get("k1"));</code> — Reads <code>"k1"</code> back through the <code>Cache</code> interface; at runtime this dispatches to <code>MultiLevelCache.get</code>, which will print a hit message and then return the value, which <code>println</code> then prints on a new line.</li>
+<li><code>System.out.println(cache.get("k1"));</code> — Reads <code>"k1"</code> a second time to demonstrate that the key is still resident in L0 after the first retrieval (because <code>put</code> already placed it in L0); this second call also goes through <code>MultiLevelCache.get</code> and will again find an L0 hit.</li>
+<li><code>}</code> — Closes the <code>main</code> method body.</li>
+<li><code>}</code> — Closes the <code>DecoratorDesignPattern</code> class body.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why the Decorator pattern was chosen</strong></p>
+<p>Multi-level caching is a cross-cutting behaviour. Without the Decorator, you would either sub-class <code>CaffeineCache</code> into a <code>TwoLevelCaffeineCache</code> (rigid, tied to one concrete class) or bake the tier logic directly into every client (violates DRY). The Decorator allows the tier logic to live in one place (<code>MultiLevelCache</code>) and be composed with any <code>Cache</code> implementation at wiring time.</p>
+<p><strong>Why <code>Cache</code> is an interface, not an abstract class</strong></p>
+<p>Using an interface for the Component type gives maximum flexibility: any class from any hierarchy can become a <code>Cache</code> tier. An abstract class would force a single inheritance chain and would prevent, for example, wrapping a Redis client that already extends a framework base class.</p>
+<p><strong>Why <code>CaffeineCache</code> uses <code>Map</code> (not <code>HashMap</code>) as the field type</strong></p>
+<p>Programming to the interface (<code>Map</code>) rather than the concrete class (<code>HashMap</code>) means the backing data structure could be changed to <code>ConcurrentHashMap</code> (for thread safety) or <code>LinkedHashMap</code> (for LRU ordering) without altering the field declaration or the <code>get</code>/<code>put</code> method bodies.</p>
+<p><strong>Why <code>MultiLevelCache</code> fields are <code>Cache</code>, not <code>CaffeineCache</code></strong></p>
+<p>Holding delegates as <code>Cache</code> (not <code>CaffeineCache</code>) means any future cache implementation — Redis wrapper, Memcached wrapper, another <code>MultiLevelCache</code> — can be injected as l0 or l1. This is the Open/Closed Principle: the decorator is open for new tier types without modification.</p>
+<p><strong>Why the constructor uses injection rather than <code>new</code> internally</strong></p>
+<p>If <code>MultiLevelCache</code> constructed its own <code>CaffeineCache</code> instances internally, it would be impossible to substitute a different implementation for testing or production. Constructor injection makes the wiring explicit and testable.</p>
+<p><strong>Why <code>put</code> writes to both tiers</strong></p>
+<p>Write-through to all tiers ensures consistency: after a write, a read at either tier returns the most recent value. The alternative (write only to L0, lazy populate L1 on eviction) would require eviction callbacks that are outside the scope of the simple <code>Cache</code> interface.</p>
+<p><strong>Trade-offs</strong></p>
+<table>
+<thead>
+<tr>
+<th>Benefit</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tiers compose freely; <code>MultiLevelCache</code> can itself be an l1</td>
+<td>Extra method call per operation (one more virtual dispatch)</td>
+</tr>
+<tr>
+<td>Client code unchanged when tiers are added/changed</td>
+<td>Promotion in <code>get</code> writes to l0, meaning reads are not read-only (surprising to callers)</td>
+</tr>
+<tr>
+<td>Each class has a single responsibility</td>
+<td>Both tiers share <code>CaffeineCache</code> instances that are not thread-safe; concurrent use requires <code>ConcurrentHashMap</code></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-main">Execution flow (step-by-step trace of <code>main</code>)</h2>
+<ol>
+<li>
+<p><strong>Object graph construction</strong> — <code>new CaffeineCache()</code> creates an empty <code>HashMap</code>-backed cache; call it <code>caffL0</code>. <code>new CaffeineCache()</code> creates a second empty <code>HashMap</code>-backed cache; call it <code>caffL1</code>. <code>new MultiLevelCache(caffL0, caffL1)</code> assigns <code>caffL0</code> to field <code>l0</code> and <code>caffL1</code> to field <code>l1</code>. The variable <code>cache</code> holds this <code>MultiLevelCache</code> reference typed as <code>Cache</code>.</p>
+</li>
+<li>
+<p><strong><code>cache.put("k1", "v1")</code></strong> — Dispatches to <code>MultiLevelCache.put("k1", "v1")</code>.</p>
+</li>
+<li><code>l0.put("k1", "v1")</code> — <code>caffL0.store</code> is now <code>{"k1": "v1"}</code>.</li>
+<li><code>l1.put("k1", "v1")</code> — <code>caffL1.store</code> is now <code>{"k1": "v1"}</code>.</li>
+<li>
+<p>Method returns; no output yet.</p>
+</li>
+<li>
+<p><strong>First <code>cache.get("k1")</code></strong> — Dispatches to <code>MultiLevelCache.get("k1")</code>.</p>
+</li>
+<li><code>value = l0.get("k1")</code> — Returns <code>"v1"</code> (L0 hit).</li>
+<li><code>value != null</code> is <code>true</code>.</li>
+<li><code>System.out.println("L0 hit: k1")</code> — Prints <code>L0 hit: k1</code> to stdout.</li>
+<li><code>return value</code> — Returns <code>"v1"</code> to <code>main</code>.</li>
+<li>
+<p><code>System.out.println("v1")</code> in <code>main</code> — Prints <code>v1</code> to stdout.</p>
+</li>
+<li>
+<p><strong>Second <code>cache.get("k1")</code></strong> — Dispatches again to <code>MultiLevelCache.get("k1")</code>.</p>
+</li>
+<li><code>value = l0.get("k1")</code> — Returns <code>"v1"</code> (still in L0).</li>
+<li><code>value != null</code> is <code>true</code>.</li>
+<li><code>System.out.println("L0 hit: k1")</code> — Prints <code>L0 hit: k1</code>.</li>
+<li><code>return value</code> — Returns <code>"v1"</code> to <code>main</code>.</li>
+<li>
+<p><code>System.out.println("v1")</code> in <code>main</code> — Prints <code>v1</code>.</p>
+</li>
+<li>
+<p><strong><code>main</code> returns</strong> — JVM exits normally.</p>
+</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>L0 hit: k1
+v1
+L0 hit: k1
+v1
+</code></pre>
+<p>Note: The L1-hit-and-promote branch (<code>"L1 hit, promoting to L0: "</code>) is never reached in this run because <code>put</code> pre-warms both tiers before any <code>get</code> call. To trigger the promotion path you would need to <code>get</code> a key that was never <code>put</code> but exists only in L1 — which requires a scenario where L0 is empty but L1 is pre-loaded independently.</p>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># From the project root directory:
+mvn -o clean package
+
+java -cp target/classes com.realusecase.patterns.DecoratorDesignPattern
+</code></pre>
+<p>If the parent POM is required for <code>mvn -o</code> to resolve, build from the multi-module root:</p>
+<pre><code class="language-bash">cd /home/gaian/Videos/Design-Pattern-RealUseCase/RealUseCase_Structural/RealUseCase_Decorator_Design_Pattern
+mvn clean package
+java -cp target/classes com.realusecase.patterns.DecoratorDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<ol>
+<li>
+<p><strong>Logging / metrics around any service</strong> — Wrap a <code>PaymentService</code> with a <code>MetricsPaymentService</code> that records call count and latency, then delegate to the real service. No change to the original class.</p>
+</li>
+<li>
+<p><strong>Retry and circuit-breaking</strong> — Wrap an <code>HttpClient</code> with a <code>RetryHttpClient</code> that retries failed calls up to N times before delegating. Nest a <code>CircuitBreakerHttpClient</code> around that for additional resilience.</p>
+</li>
+<li>
+<p><strong>Security / authorisation checks</strong> — Wrap a <code>Repository</code> with an <code>AuthorisingRepository</code> that verifies the caller has permission before delegating <code>read</code>/<code>write</code> to the inner repository.</p>
+</li>
+<li>
+<p><strong>Compression and encryption of I/O streams</strong> — Java's own <code>GZIPOutputStream</code> wraps an <code>OutputStream</code> (itself a <code>Decorator</code>) and compresses bytes before writing downstream. <code>CipherOutputStream</code> wraps any <code>OutputStream</code> to encrypt data — stacking both creates a compressed-encrypted stream.</p>
+</li>
+<li>
+<p><strong>Request/response transformation in HTTP pipelines</strong> — A <code>CachingHttpHandler</code> wraps a <code>HttpHandler</code>, returns cached responses for identical requests, and delegates to the inner handler only on misses — directly analogous to the <code>MultiLevelCache</code> here.</p>
+</li>
+<li>
+<p><strong>Validation layers</strong> — Wrap a <code>UserRepository.save</code> with a <code>ValidatingUserRepository</code> that checks constraints before writing, and a <code>SanitizingUserRepository</code> that strips HTML before that — each decorator adds one concern.</p>
+</li>
+<li>
+<p><strong>Tracing / distributed tracing propagation</strong> — Wrap any service boundary with a <code>TracingDecorator</code> that starts a span before the call and finishes it after, injecting trace context into outbound calls — keeps trace instrumentation out of business logic entirely.</p>
+</li>
+</ol>
+</body>
+</html>

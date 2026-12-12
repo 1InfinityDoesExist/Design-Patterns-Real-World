@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>RealUseCase Proxy Design Pattern</title>
+  <style>
+@page { size: A4; margin: 2cm; }
+body { font-family: 'DejaVu Sans', sans-serif; font-size: 11pt; color: #1a1a1a; line-height: 1.55; }
+h1   { font-size: 20pt; border-bottom: 2px solid #2a5ea8; padding-bottom: 6pt; color: #1a3060; }
+h2   { font-size: 14pt; color: #2a5ea8; margin-top: 18pt; border-bottom: 1px solid #c0cce0; padding-bottom: 3pt; }
+h3   { font-size: 12pt; color: #1a3060; margin-top: 12pt; }
+h4   { font-size: 11pt; color: #333; margin-top: 8pt; }
+pre  { background: #f4f6f8; border: 1px solid #d0d8e8; border-radius: 4px; padding: 10pt; font-size: 8pt; white-space: pre-wrap; word-break: break-all; }
+code { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.5pt; background: #f0f3f8; padding: 1pt 3pt; border-radius: 2px; }
+pre code { background: transparent; padding: 0; }
+blockquote { border-left: 4px solid #2a5ea8; margin-left: 0; padding-left: 12pt; color: #444; }
+table { border-collapse: collapse; width: 100%; margin: 8pt 0; }
+th, td { border: 1px solid #ccc; padding: 4pt 8pt; text-align: left; }
+th { background: #e8eef8; font-weight: bold; }
+a  { color: #2a5ea8; }
+ul, ol { margin: 4pt 0 4pt 18pt; }
+</style>
+</head>
+<body>
+<h1 id="proxy-design-pattern-structural">Proxy Design Pattern (Structural)</h1>
+<p>A proxy controls access to a real object by sitting between the caller and the real subject, implementing the same interface so the caller never knows the difference.</p>
+<hr />
+<h2 id="intent">Intent</h2>
+<p>The Proxy pattern places a surrogate object in front of a real object. The surrogate implements the same interface as the real object, so callers interact with it identically. The proxy can add behaviour — caching, access control, logging, lazy initialisation — without the caller or the real object knowing. This separates cross-cutting concerns (like caching) from core business logic.</p>
+<hr />
+<h2 id="how-it-mirrors-production-code">How it mirrors production code</h2>
+<p>This example is drawn directly from the Mobius platform construct-data pipeline. A <code>ConstructService</code> is queried repeatedly with the same construct ids during a pipeline run. Every call to the real service hits a datastore (database, remote API, or Kafka state store). Wrapping the real service in a <code>CachingConstructServiceProxy</code> memoises results so that the datastore is touched only once per unique id within a request lifecycle — the same technique used in production Spring beans annotated with <code>@Cacheable</code>.</p>
+<hr />
+<h2 id="how-the-pattern-works">How the pattern works</h2>
+<p>Three roles collaborate:</p>
+<table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Also called</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Subject interface</td>
+<td><code>IConstructService</code></td>
+<td>Common contract shared by both the real object and every proxy</td>
+</tr>
+<tr>
+<td>Real Subject</td>
+<td><code>ConstructServiceImpl</code></td>
+<td>Performs the actual expensive work (datastore hit)</td>
+</tr>
+<tr>
+<td>Proxy</td>
+<td><code>CachingConstructServiceProxy</code></td>
+<td>Implements the same interface; intercepts calls; adds caching; delegates to the real subject on cache miss</td>
+</tr>
+</tbody>
+</table>
+<p>The caller wires up the proxy once and then calls <code>fetch()</code> on it. The proxy is transparent — the caller's code does not change whether a proxy or the real service is behind the interface reference.</p>
+<hr />
+<h2 id="uml-class-diagram-ascii">UML class diagram (ASCII)</h2>
+<pre><code>          +----------------------+
+          |   &lt;&lt;interface&gt;&gt;      |
+          |   IConstructService  |
+          |----------------------|
+          | +fetch(id:String)    |
+          |   :String            |
+          +----------------------+
+                    ^
+          (implements)
+         /                       \
++--------------------+    +-----------------------------------+
+| ConstructServiceImpl|   | CachingConstructServiceProxy      |
+|--------------------|    |-----------------------------------|
+| +fetch(id:String)  |&lt;---| -delegate: IConstructService      |
+|   :String          |    | -cache: Map&lt;String,String&gt;        |
++--------------------+    | +CachingConstructServiceProxy(    |
+                          |     delegate:IConstructService)   |
+                          | +fetch(id:String):String          |
+                          +-----------------------------------+
+
+Legend:
+  ^  implements
+  &lt;- has-a (composition via constructor injection)
+</code></pre>
+<hr />
+<h2 id="the-players">The players</h2>
+<ul>
+<li><code>IConstructService</code> — the Subject interface; the single method <code>fetch(String id)</code> is the contract that the caller, the real service, and all proxies honour.</li>
+<li><code>ConstructServiceImpl</code> — the Real Subject; contains the actual business logic (datastore access); it is pure and unaware that a proxy wraps it.</li>
+<li><code>CachingConstructServiceProxy</code> — the Proxy; implements <code>IConstructService</code> so it is a drop-in replacement; holds a private cache and a reference to the real service; on every <code>fetch</code> call it checks the cache first and only delegates to the real service on a miss.</li>
+<li><code>ProxyDesignPattern</code> — the Client / Demo Driver; wires the object graph and calls <code>fetch</code> twice with the same id to demonstrate caching.</li>
+</ul>
+<hr />
+<h2 id="code-walkthrough-every-line-explained">Code walkthrough — every line explained</h2>
+<h3 id="iconstructservicejava"><code>IConstructService.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.proxy;
+
+public interface IConstructService {
+
+    String fetch(String id);
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.proxy;</code> — declares that this compilation unit belongs to the <code>com.realusecase.patterns.proxy</code> package; this groups all proxy-related types under a shared namespace and governs package-private visibility.</li>
+<li><em>(blank line)</em> — whitespace separating the package declaration from the type declaration; purely for readability.</li>
+<li><code>public interface IConstructService {</code> — declares a public interface named <code>IConstructService</code>; <code>public</code> makes it visible to all other packages; <code>interface</code> means it is a pure contract with no implementation; the leading <code>I</code> is a Java naming convention signalling "this is an interface"; the <code>{</code> opens the interface body.</li>
+<li><em>(blank line)</em> — whitespace inside the interface body for readability.</li>
+<li><code>String fetch(String id);</code> — declares the single abstract method <code>fetch</code>; it accepts one <code>String</code> parameter <code>id</code> (the identifier of the construct to look up) and returns a <code>String</code> (the fetched construct value); interface methods are implicitly <code>public abstract</code>, so no modifier is needed; the semicolon <code>;</code> terminates the declaration without a body — interfaces declare shape, not behaviour; this is the only method the caller ever calls, the proxy intercepts, and the real service implements.</li>
+<li><code>}</code> — closes the <code>IConstructService</code> interface body.</li>
+</ul>
+<hr />
+<h3 id="constructserviceimpljava"><code>ConstructServiceImpl.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.proxy;
+
+public class ConstructServiceImpl implements IConstructService {
+
+    @Override
+    public String fetch(String id) {
+        System.out.println(&quot;hitting datastore for &quot; + id);
+        return &quot;construct-&quot; + id;
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.proxy;</code> — declares this class belongs to the <code>com.realusecase.patterns.proxy</code> package; placing it in the same package as the interface means they share package-private access scope if needed.</li>
+<li><em>(blank line)</em> — separates the package declaration from the class declaration for readability.</li>
+<li><code>public class ConstructServiceImpl implements IConstructService {</code> — declares a public concrete class named <code>ConstructServiceImpl</code>; <code>public</code> makes it usable from outside the package (needed by the proxy and the driver); <code>implements IConstructService</code> is a compile-time contract — the compiler will error if <code>fetch(String)</code> is not provided; the suffix <code>Impl</code> is a Java convention marking this as the default or primary implementation; the <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — whitespace separating the class declaration from the method for readability.</li>
+<li><code>@Override</code> — a compiler annotation placed on the next method; it instructs the compiler to verify that the method directly below genuinely overrides a method declared in a supertype (here <code>IConstructService.fetch</code>); if the signature does not match, compilation fails, preventing silent bugs from mistyped method names.</li>
+<li><code>public String fetch(String id) {</code> — the concrete implementation of the <code>fetch</code> method; <code>public</code> is required because an overriding method cannot reduce the visibility declared in the interface; <code>String</code> is the return type; <code>String id</code> is the parameter identifying which construct to fetch; <code>{</code> opens the method body.</li>
+<li><code>System.out.println("hitting datastore for " + id);</code> — prints a diagnostic message to standard output; in a real application this line represents the expensive I/O boundary (a JDBC query, a REST call, a Kafka lookup, etc.); the string concatenation <code>"hitting datastore for " + id</code> embeds the id in the message so the output reveals which record triggered the datastore hit; this line's presence or absence in the final output is the observable proof that caching is or is not working.</li>
+<li><code>return "construct-" + id;</code> — constructs and returns the result; in a real system this would be a deserialized domain object; here the prefix <code>"construct-"</code> concatenated with <code>id</code> produces a deterministic, unique value per id (e.g., id <code>"1"</code> yields <code>"construct-1"</code>); <code>return</code> ends the method and passes the value back up the call stack.</li>
+<li><code>}</code> — closes the <code>fetch</code> method body.</li>
+<li><code>}</code> — closes the <code>ConstructServiceImpl</code> class body.</li>
+</ul>
+<hr />
+<h3 id="cachingconstructserviceproxyjava"><code>CachingConstructServiceProxy.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns.proxy;
+
+import java.util.HashMap;
+import java.util.Map;
+
+public class CachingConstructServiceProxy implements IConstructService {
+
+    private final IConstructService delegate;
+    private final Map&lt;String, String&gt; cache = new HashMap&lt;&gt;();
+
+    public CachingConstructServiceProxy(IConstructService delegate) {
+        this.delegate = delegate;
+    }
+
+    @Override
+    public String fetch(String id) {
+        return cache.computeIfAbsent(id, delegate::fetch);
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns.proxy;</code> — declares this class belongs to the <code>com.realusecase.patterns.proxy</code> package; same package as the interface and the real service, keeping all proxy participants co-located.</li>
+<li><em>(blank line)</em> — separates the package declaration from import statements.</li>
+<li><code>import java.util.HashMap;</code> — brings <code>HashMap</code> into scope by its simple name; <code>HashMap</code> is the concrete <code>Map</code> implementation used to back the cache; it provides O(1) average-case <code>get</code> and <code>put</code>, which keeps the cache overhead negligible.</li>
+<li><code>import java.util.Map;</code> — brings the <code>Map</code> interface into scope; the cache field is typed to <code>Map&lt;String, String&gt;</code> (the interface) rather than <code>HashMap&lt;String, String&gt;</code> (the implementation), following the "program to interfaces" principle — if a different map (e.g., <code>LinkedHashMap</code> for LRU eviction) were needed later, only the constructor call on line 9 would change.</li>
+<li><em>(blank line)</em> — separates imports from the class declaration.</li>
+<li><code>public class CachingConstructServiceProxy implements IConstructService {</code> — declares the proxy class; <code>public</code> makes it usable from outside the package; <code>implements IConstructService</code> is the central structural requirement of the Proxy pattern — the proxy must satisfy the exact same interface as the real subject so that callers are unaware they are talking to a proxy; the name <code>Caching...Proxy</code> communicates both the variant (caching) and the role (proxy); the <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — whitespace separating the class declaration from field declarations.</li>
+<li><code>private final IConstructService delegate;</code> — declares the field that holds the reference to the real service (the "delegate" or "real subject"); <code>private</code> prevents external code from bypassing the proxy and calling the delegate directly; <code>final</code> ensures the field is assigned exactly once (in the constructor) and never re-assigned — this makes the proxy safe to share across threads as far as the delegate reference is concerned; typed to <code>IConstructService</code> (not <code>ConstructServiceImpl</code>) so the proxy can wrap any implementation, including another proxy, enabling proxy chaining.</li>
+<li><code>private final Map&lt;String, String&gt; cache = new HashMap&lt;&gt;();</code> — declares and initialises the in-memory cache; <code>private</code> encapsulates it inside the proxy; <code>final</code> prevents the reference from being re-assigned after construction (the map itself can still be mutated by <code>put</code> calls); <code>Map&lt;String, String&gt;</code> maps a construct id (<code>String</code> key) to its previously fetched result (<code>String</code> value); <code>new HashMap&lt;&gt;()</code> instantiates the backing map using the diamond operator <code>&lt;&gt;</code>, which lets the compiler infer the generic types <code>&lt;String, String&gt;</code> from the left-hand side, avoiding redundancy.</li>
+<li><em>(blank line)</em> — separates field declarations from the constructor.</li>
+<li><code>public CachingConstructServiceProxy(IConstructService delegate) {</code> — declares the constructor used to inject the real service; <code>public</code> allows callers in other packages to instantiate the proxy; the parameter <code>IConstructService delegate</code> accepts any <code>IConstructService</code> implementation — not just <code>ConstructServiceImpl</code> — which keeps the proxy decoupled from a specific real service; <code>{</code> opens the constructor body.</li>
+<li><code>this.delegate = delegate;</code> — assigns the constructor parameter to the instance field; <code>this.delegate</code> qualifies the field name to disambiguate it from the parameter, which has the same name <code>delegate</code>; this stores the real service for use every time a cache miss occurs.</li>
+<li><code>}</code> — closes the constructor body.</li>
+<li><em>(blank line)</em> — separates the constructor from the method.</li>
+<li><code>@Override</code> — annotation that asks the compiler to verify the next method really overrides <code>fetch(String)</code> from <code>IConstructService</code>; prevents silent bugs if the interface signature ever changes.</li>
+<li><code>public String fetch(String id) {</code> — implements the <code>fetch</code> method on behalf of the proxy; its signature is identical to <code>IConstructService.fetch</code>, which is why callers cannot tell they are going through a proxy; <code>{</code> opens the method body.</li>
+<li><code>return cache.computeIfAbsent(id, delegate::fetch);</code> — the entire caching strategy in a single expression; <code>cache.computeIfAbsent(id, mappingFunction)</code> is a <code>Map</code> method that: (a) if <code>id</code> is already a key in the map, returns the associated value immediately without calling <code>mappingFunction</code> — this is a cache hit; (b) if <code>id</code> is absent, calls <code>mappingFunction.apply(id)</code>, stores the returned value in the map under <code>id</code>, and returns it — this is a cache miss; <code>delegate::fetch</code> is a method reference shorthand for the lambda <code>k -&gt; delegate.fetch(k)</code> — it references the <code>fetch</code> method on the <code>delegate</code> object, passing <code>id</code> as the argument; on a miss the delegate is called once, the result is memoised, and subsequent calls for the same id skip the delegate entirely; <code>return</code> sends the result (cached or freshly fetched) back to the caller.</li>
+<li><code>}</code> — closes the <code>fetch</code> method body.</li>
+<li><code>}</code> — closes the <code>CachingConstructServiceProxy</code> class body.</li>
+</ul>
+<hr />
+<h3 id="proxydesignpatternjava"><code>ProxyDesignPattern.java</code></h3>
+<pre><code class="language-java">package com.realusecase.patterns;
+
+import com.realusecase.patterns.proxy.CachingConstructServiceProxy;
+import com.realusecase.patterns.proxy.ConstructServiceImpl;
+import com.realusecase.patterns.proxy.IConstructService;
+
+public class ProxyDesignPattern {
+
+    public static void main(String[] args) {
+        IConstructService service = new CachingConstructServiceProxy(new ConstructServiceImpl());
+        System.out.println(service.fetch(&quot;1&quot;));
+        System.out.println(service.fetch(&quot;1&quot;));
+    }
+}
+</code></pre>
+<p>Line by line:</p>
+<ul>
+<li><code>package com.realusecase.patterns;</code> — declares that this class belongs to the <code>com.realusecase.patterns</code> package, one level up from the <code>proxy</code> subpackage; this positions it as the application entry-point layer that orchestrates the sub-packages.</li>
+<li><em>(blank line)</em> — separates the package declaration from import statements.</li>
+<li><code>import com.realusecase.patterns.proxy.CachingConstructServiceProxy;</code> — brings <code>CachingConstructServiceProxy</code> into scope by its simple name; needed because it lives in a different package (<code>...proxy</code>) and this file must reference it to wire the object graph.</li>
+<li><code>import com.realusecase.patterns.proxy.ConstructServiceImpl;</code> — brings <code>ConstructServiceImpl</code> into scope; needed to instantiate the real service that will be wrapped by the proxy.</li>
+<li><code>import com.realusecase.patterns.proxy.IConstructService;</code> — brings <code>IConstructService</code> into scope; the local variable holding the service is typed to this interface, which is the essential demonstration that the caller programs to the abstraction.</li>
+<li><em>(blank line)</em> — separates imports from the class declaration.</li>
+<li><code>public class ProxyDesignPattern {</code> — declares the public driver class; its name serves as both the module label and the entry-point identifier; <code>{</code> opens the class body.</li>
+<li><em>(blank line)</em> — separates the class declaration from the method for readability.</li>
+<li><code>public static void main(String[] args) {</code> — the standard JVM entry point; <code>public</code> satisfies the JVM's requirement that main be accessible; <code>static</code> means no instance of <code>ProxyDesignPattern</code> is needed to invoke it; <code>void</code> signals no return value; <code>String[] args</code> captures command-line arguments (none used here); <code>{</code> opens the method body.</li>
+<li><code>IConstructService service = new CachingConstructServiceProxy(new ConstructServiceImpl());</code> — composes the full object graph in one line: <code>new ConstructServiceImpl()</code> creates the real service; that instance is passed as the <code>delegate</code> argument to <code>new CachingConstructServiceProxy(...)</code>, which wraps it; the resulting proxy is stored in <code>service</code> whose declared type is <code>IConstructService</code> — from this point on the caller only knows it holds an <code>IConstructService</code> and has no reference to either the proxy class or the real service class; this is the transparency guarantee that makes the Proxy pattern powerful.</li>
+<li><code>System.out.println(service.fetch("1"));</code> — makes the first call to <code>fetch("1")</code>; the cache inside the proxy is empty so <code>computeIfAbsent</code> invokes <code>delegate.fetch("1")</code>, which prints <code>hitting datastore for 1</code> to stdout and returns <code>"construct-1"</code>; the proxy stores <code>"1" -&gt; "construct-1"</code> in its cache; <code>System.out.println</code> then prints <code>construct-1</code> to stdout; two lines of output are produced by this single statement.</li>
+<li><code>System.out.println(service.fetch("1"));</code> — makes the identical second call to <code>fetch("1")</code>; <code>"1"</code> is now present in the cache so <code>computeIfAbsent</code> returns <code>"construct-1"</code> immediately — the delegate is never called; no <code>hitting datastore for 1</code> message is printed; <code>System.out.println</code> prints <code>construct-1</code> to stdout; only one line of output is produced, proving that the cache intercepted the call.</li>
+<li><code>}</code> — closes the <code>main</code> method body.</li>
+<li><code>}</code> — closes the <code>ProxyDesignPattern</code> class body.</li>
+</ul>
+<hr />
+<h2 id="why-these-design-decisions">Why these design decisions</h2>
+<p><strong>Why the Proxy pattern at all?</strong><br />
+The real service performs expensive I/O. Callers should not be responsible for deciding whether to cache — that is a cross-cutting concern. By placing caching inside a proxy that implements the same interface, the real service stays pure (single responsibility) and callers stay oblivious. The concern is added without modifying either the caller or the real service (Open/Closed Principle).</p>
+<p><strong>Why type the delegate and the local variable to the interface, not the concrete class?</strong><br />
+Typing to <code>IConstructService</code> rather than <code>ConstructServiceImpl</code> means the proxy can wrap any future implementation (a remote client, a mock, another proxy) without changing a single line of the proxy or the caller. This is the Dependency Inversion Principle applied directly.</p>
+<p><strong>Why inject the delegate via constructor rather than hard-coding it?</strong><br />
+Constructor injection makes dependencies explicit, enables unit testing (pass a mock <code>IConstructService</code>), and prevents the proxy from existing in a partially initialised state. The <code>final</code> field enforces this by requiring the reference to be set before any method can run.</p>
+<p><strong>Why <code>computeIfAbsent</code> instead of a manual <code>if (cache.containsKey(id))</code> block?</strong><br />
+<code>computeIfAbsent</code> is atomic at the method-call level (though not thread-safe for <code>HashMap</code>) and expresses the intent — "compute if absent" — in a single readable expression. It eliminates the double-lookup problem (one <code>containsKey</code> check, one <code>put</code>) and removes a conditional branch that would increase cyclomatic complexity. For a thread-safe variant, the same pattern works with <code>ConcurrentHashMap</code>.</p>
+<p><strong>Why <code>final</code> on both fields?</strong><br />
+<code>final</code> on <code>delegate</code> guarantees the reference is set once in the constructor and never re-assigned, making the proxy safe to share as a Spring singleton bean. <code>final</code> on <code>cache</code> does not make the map immutable but it prevents accidental re-assignment (e.g., <code>cache = new HashMap&lt;&gt;()</code> in a method), which would silently discard all previously cached entries.</p>
+<p><strong>Trade-offs</strong></p>
+<table>
+<thead>
+<tr>
+<th>Benefit</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Datastore calls reduced to one per unique id per proxy lifetime</td>
+<td>Stale data risk: cache never expires, so updates to the datastore are invisible</td>
+</tr>
+<tr>
+<td>Real service and caller are completely unchanged</td>
+<td>Additional class to maintain</td>
+</tr>
+<tr>
+<td>Proxy can be composed (proxy of a proxy) for layered concerns</td>
+<td>Thread safety requires <code>ConcurrentHashMap</code> for multi-threaded use</td>
+</tr>
+<tr>
+<td>Single responsibility: caching is isolated in one class</td>
+<td>Cache grows unboundedly — no eviction policy</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="execution-flow-step-by-step-trace-of-what-happens-when-main-runs">Execution flow (step-by-step trace of what happens when main() runs)</h2>
+<ol>
+<li>JVM calls <code>ProxyDesignPattern.main(String[])</code>.</li>
+<li><code>new ConstructServiceImpl()</code> is instantiated on the heap.</li>
+<li><code>new CachingConstructServiceProxy(constructServiceImpl)</code> is instantiated; its <code>delegate</code> field points to the <code>ConstructServiceImpl</code> just created; its <code>cache</code> field is an empty <code>HashMap</code>.</li>
+<li>The proxy reference is stored in the local variable <code>service</code> of type <code>IConstructService</code>.</li>
+<li><code>service.fetch("1")</code> is dispatched — Java resolves the call to <code>CachingConstructServiceProxy.fetch("1")</code> at runtime (dynamic dispatch).</li>
+<li>Inside <code>fetch</code>: <code>cache.computeIfAbsent("1", delegate::fetch)</code> is called; the map is empty so <code>"1"</code> is absent.</li>
+<li><code>computeIfAbsent</code> invokes <code>delegate.fetch("1")</code>, which resolves to <code>ConstructServiceImpl.fetch("1")</code>.</li>
+<li><code>ConstructServiceImpl.fetch</code> prints <code>hitting datastore for 1</code> to stdout.</li>
+<li><code>ConstructServiceImpl.fetch</code> returns <code>"construct-1"</code>.</li>
+<li><code>computeIfAbsent</code> stores <code>"1" -&gt; "construct-1"</code> in the cache map and returns <code>"construct-1"</code>.</li>
+<li><code>CachingConstructServiceProxy.fetch</code> returns <code>"construct-1"</code> to <code>main</code>.</li>
+<li><code>System.out.println("construct-1")</code> prints <code>construct-1</code> to stdout.</li>
+<li><code>service.fetch("1")</code> is called a second time — again dispatches to <code>CachingConstructServiceProxy.fetch("1")</code>.</li>
+<li>Inside <code>fetch</code>: <code>cache.computeIfAbsent("1", delegate::fetch)</code> is called; the map now contains the entry <code>"1" -&gt; "construct-1"</code>.</li>
+<li><code>computeIfAbsent</code> finds the key present; it returns <code>"construct-1"</code> immediately — <code>delegate.fetch</code> is NOT called; no datastore message is printed.</li>
+<li><code>CachingConstructServiceProxy.fetch</code> returns <code>"construct-1"</code> to <code>main</code>.</li>
+<li><code>System.out.println("construct-1")</code> prints <code>construct-1</code> to stdout.</li>
+<li><code>main</code> returns; the JVM exits.</li>
+</ol>
+<hr />
+<h2 id="expected-output">Expected output</h2>
+<pre><code>hitting datastore for 1
+construct-1
+construct-1
+</code></pre>
+<p>Explanation of what is and is not printed:</p>
+<ul>
+<li><code>hitting datastore for 1</code> appears exactly once — on the first <code>fetch("1")</code> call when the cache is empty and the real service is reached.</li>
+<li><code>construct-1</code> appears twice — once from each <code>System.out.println</code> in <code>main</code>, because both calls return the same value (<code>"construct-1"</code>), but only the first call hit the datastore.</li>
+<li>There is no second <code>hitting datastore for 1</code> on the second <code>fetch("1")</code> call — this is the observable proof that the caching proxy intercepted the second call and served it from the in-memory cache.</li>
+</ul>
+<hr />
+<h2 id="how-to-run">How to run</h2>
+<pre><code class="language-bash"># From the module root directory
+cd /home/gaian/Videos/Design-Pattern-RealUseCase/RealUseCase_Structural/RealUseCase_Proxy_Design_Pattern
+
+# Compile and package (online Maven)
+mvn clean package
+
+# Run the driver class
+java -cp target/classes com.realusecase.patterns.ProxyDesignPattern
+</code></pre>
+<p>If the parent reactor is built with the offline vendor tarball:</p>
+<pre><code class="language-bash">mvn -o clean package -s /path/to/settings.xml
+java -cp target/classes com.realusecase.patterns.ProxyDesignPattern
+</code></pre>
+<hr />
+<h2 id="other-real-world-problems-this-pattern-can-solve">Other real-world problems this pattern can solve</h2>
+<table>
+<thead>
+<tr>
+<th>Problem</th>
+<th>Proxy variant</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Rate-limiting calls to an external API (e.g., limit to N requests/second)</td>
+<td>Protection Proxy</td>
+</tr>
+<tr>
+<td>Lazy loading of a heavyweight object (e.g., a full PDF document) — the real object is only created when the first method is actually called</td>
+<td>Virtual Proxy</td>
+</tr>
+<tr>
+<td>Logging all calls to a service (method name, arguments, latency) without touching the service</td>
+<td>Logging / Audit Proxy</td>
+</tr>
+<tr>
+<td>Spring <code>@Transactional</code> — the Spring container wraps your <code>@Service</code> bean in a JDK dynamic proxy that opens/commits/rolls back a transaction around each <code>@Transactional</code> method</td>
+<td>AOP / Transaction Proxy</td>
+</tr>
+<tr>
+<td>Access control — check the caller's role before forwarding to the real service</td>
+<td>Protection Proxy</td>
+</tr>
+<tr>
+<td>Remote service calls — a local stub that marshals arguments, sends them over the wire, and unmarshals the response (Java RMI stubs, gRPC generated stubs)</td>
+<td>Remote Proxy</td>
+</tr>
+<tr>
+<td>Circuit breaker — the proxy tracks failure counts and short-circuits calls when the downstream is unhealthy (Resilience4j wraps services as proxies internally)</td>
+<td>Protection / Smart Proxy</td>
+</tr>
+<tr>
+<td>Metrics collection — the proxy records call counts and durations and reports them to Prometheus/Micrometer, identical to Spring's <code>@Timed</code> AOP proxy</td>
+<td>Instrumentation Proxy</td>
+</tr>
+</tbody>
+</table>
+</body>
+</html>
