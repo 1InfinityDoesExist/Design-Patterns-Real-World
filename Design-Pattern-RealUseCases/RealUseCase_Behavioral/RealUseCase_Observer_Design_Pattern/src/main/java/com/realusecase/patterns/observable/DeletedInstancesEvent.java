@@ -21,9 +21,7 @@ public class DeletedInstancesEvent implements IObservable {
 
   @Override
   public void notifyObservers() {
-    for (IObserver observer : observers) {
-      observer.update();
-    }
+    observers.forEach(IObserver::update);
   }
 
   public void setEntityIds(List<String> entityIds) {

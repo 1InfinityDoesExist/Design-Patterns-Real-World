@@ -1,9 +1,8 @@
 package com.realusecase.patterns.adapter;
 
-import com.realusecase.patterns.adapter.adaptee.EngineStatement;
 import com.realusecase.patterns.adapter.adaptee.IDbSubstrateAdaptee;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 
 public class DeclarativeDbSubstrateAdapter implements IDbSubstrateTarget {
 
@@ -15,10 +14,10 @@ public class DeclarativeDbSubstrateAdapter implements IDbSubstrateTarget {
 
   @Override
   public String plan(String modelId) {
-    List<String> artifacts = new ArrayList<>();
-    for (EngineStatement statement : adaptee.nativeStatements(modelId)) {
-      artifacts.add(adaptee.substrate() + ":" + statement.getCommand());
-    }
+    List<String> artifacts =
+        adaptee.nativeStatements(modelId).stream()
+            .map(statement -> adaptee.substrate() + ":" + statement.getCommand())
+            .collect(Collectors.toList());
     return "plan(" + artifacts + ")";
   }
 }

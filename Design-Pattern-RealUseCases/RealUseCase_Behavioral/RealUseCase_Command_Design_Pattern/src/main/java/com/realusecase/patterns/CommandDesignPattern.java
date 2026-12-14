@@ -21,8 +21,6 @@ public class CommandDesignPattern {
             m -> System.out.println("deleting references for " + m.getSchemaId()), model));
 
     System.out.println("queued " + queue.size() + " commands");
-    for (IDataOperationCommand command : queue) {
-      command.execute();
-    }
+    queue.forEach(IDataOperationCommand::execute);
   }
 }
